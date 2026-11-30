@@ -350,7 +350,7 @@ region = filter_roi(smld, (0.0, 2.0), (1.0, 3.0))   # x and y bounds, µm, inclu
   caller variable of that name (`e` as the emitter), and its assignments never reach the
   caller's variables (a name it declares `global` is the module's). Other macros expand first;
   in a nested `@filter`, a free name is the inner emitter's property, else follows the outer
-  condition. Keyword names, field names, types in `x::T` and quoted code are not names. The
+  condition, whose emitter is read only then. Keyword names, field names, types in `x::T` and quoted code are not names. The
   condition gives `true` or `false` (or `1` or `0`); one whose value is an assignment
   (`dataset = 1`) is refused.
 - Properties: `x`, `y`, `z` (3D), `photons`; for the fit types also `bg`, `σ_x`, `σ_y`, `σ_z`,
@@ -399,13 +399,14 @@ by_dataset = merge_smld([smld_a, smld_b]; adjust_datasets = true)
   calibration included) and the same emitter type.
 - Renumbering moves each input by the earlier inputs' total `n_frames` (or `n_datasets`), and
   needs a `frame` (or `dataset`) property; `Emitter2D` and `Emitter3D` have neither. The inputs
-  are never modified. A renumbered emitter is built from the input's fields and shares its
-  object fields with the input. A type with its own `getproperty` or `setproperty!` is
-  deep-copied: a mutable one is moved through them, both numbers read first and the setter
-  given `e.frame + offset` as in 0.1.0; an immutable one is rebuilt from its fields. Either way
-  both numbers must then read as moved, or it throws (a setter that changes the other number or
-  clamps, a getter that maps the stored frame). Sums, moved numbers and result counts are exact:
-  one that does not fit throws, never wraps or rounds.
+  are never modified. The interface an emitter type gives `merge_smld`: its frame and dataset
+  are its `frame` and `dataset` fields, read and written as fields. A renumbered emitter is
+  built from the input's fields and shares its object fields with the input. A type whose own
+  `getproperty` or `setproperty!` reads or writes them some other way is outside that interface
+  and is renumbered as in 0.1.0: an immutable one is rebuilt from its fields, a mutable one is
+  deep-copied and moved through its own methods (`c.frame = c.frame + offset`, then the
+  dataset), so nothing they write reaches the input. Sums, moved numbers and result counts are
+  exact: one that does not fit throws, never wraps or rounds.
 - Metadata is a copy of the first input's, plus `"concatenated_from"` (`cat_smld`) or
   `"merged_from"`, `"frame_adjustment"` and `"dataset_adjustment"` (`merge_smld`). The other
   inputs' metadata are dropped.
