@@ -529,6 +529,13 @@ end
         @test SCMOSCamera(2, 2, 2^53 + 1, 1).pixel_edges_x == [0, 2^53 + 1, 2 * (2^53 + 1)]
         @test SCMOSCamera(3, 1, Int8(40), Int8(2)).pixel_edges_x == Int8[0, 40, 80, 120]
         @test_throws OverflowError SCMOSCamera(2, 2, Int8(100), Int8(1))
+        # A whole number the promoted type cannot hold exactly throws (a Float16 holds 2048,
+        # not 2049): edges, pixel size, calibration values and maps alike
+        @test SCMOSCamera([2047, 2048], [0, 1]; readnoise = Float16(1)).pixel_edges_x == Float16[2047, 2048]
+        @test_throws InexactError SCMOSCamera([2048, 2049], [0, 1]; readnoise = Float16(1))
+        @test_throws InexactError SCMOSCamera(1, 1, 2049, Float16(1))
+        @test_throws InexactError SCMOSCamera(1, 1, Float16(0.1), Float16(1); offset = 2049)
+        @test_throws InexactError SCMOSCamera(1, 1, Float16(0.1), [2049;;])
         # A union of float types promotes; counts below 0 and missing edges are refused
         v = Union{Float32,Float64}[0f0, 1.0]
         @test SCMOSCamera(v, v; readnoise = 1f0) isa SCMOSCamera{Float64}

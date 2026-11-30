@@ -270,20 +270,33 @@ function _uniform_edges(::Type{T}, n::Integer, p) where {T}
 end
 
 # A vector or map as a `Vector{T}` or `Matrix{T}`, its values in order whatever its indices
-# (an offset array, say); one that already is one is kept as given.
+# (an offset array, say); one that already is one is kept as given. Whole numbers keep their
+# values in `T` exactly (a Float16 cannot hold 2049), or an `InexactError` is thrown.
 _as_vector(::Type{T}, v::Vector{T}) where {T} = v
-_as_vector(::Type{T}, v::AbstractVector) where {T} = copyto!(Vector{T}(undef, length(v)), v)
+_as_vector(::Type{T}, v::AbstractVector) where {T} =
+    _check_whole(T, copyto!(Vector{T}(undef, length(v)), v), v)
 _as_matrix(::Type{T}, m::Matrix{T}) where {T} = m
-_as_matrix(::Type{T}, m::AbstractMatrix) where {T} = copyto!(Matrix{T}(undef, size(m)), m)
+_as_matrix(::Type{T}, m::AbstractMatrix) where {T} =
+    _check_whole(T, copyto!(Matrix{T}(undef, size(m)), m), m)
+function _check_whole(::Type{T}, out, src) where {T}
+    for (a, b) in zip(out, src)
+        b isa Integer && a != b && throw(InexactError(:SCMOSCamera, T, b))
+    end
+    return out
+end
+_exact_convert(::Type{T}, x::Integer) where {T} =
+    (r = convert(T, x); r == x || throw(InexactError(:SCMOSCamera, T, x)); r)
+_exact_convert(::Type{T}, x) where {T} = convert(T, x)
 
 # A calibration value converted to the camera's `T`; `default` when not given.
-_camera_param(::Type{T}, x::Real, default) where {T} = convert(T, x)
+_camera_param(::Type{T}, x::Real, default) where {T} = _exact_convert(T, x)
 _camera_param(::Type{T}, x::AbstractMatrix{<:Real}, default) where {T} = _as_matrix(T, x)
 _camera_param(::Type{T}, ::Nothing, default) where {T} = convert(T, default)
 
 # Pixel size in x and y, in the camera's `T`.
-_pixel_sizes(::Type{T}, p::Real) where {T} = (convert(T, p), convert(T, p))
-_pixel_sizes(::Type{T}, p::Tuple{Real, Real}) where {T} = (convert(T, p[1]), convert(T, p[2]))
+_pixel_sizes(::Type{T}, p::Real) where {T} = (_exact_convert(T, p), _exact_convert(T, p))
+_pixel_sizes(::Type{T}, p::Tuple{Real, Real}) where {T} =
+    (_exact_convert(T, p[1]), _exact_convert(T, p[2]))
 
 function SCMOSCamera(
     nx::Integer,
