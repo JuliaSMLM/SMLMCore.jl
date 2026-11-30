@@ -1166,6 +1166,11 @@ struct NaNCountSMLD{E} <: SMLMCore.AbstractSMLD
     n_datasets::Float64
     metadata::Dict{String,Any}
 end
+mutable struct NullableFloatFrame16 <: SMLMCore.AbstractEmitter
+    frame::Float16
+    dataset::Int
+    NullableFloatFrame16(f) = new(f, 1)
+end
 
 @testset "merge_smld keeps a set field after an unset one, and a NaN count in any order" begin
     cam = IdealCamera(64, 64, 0.1)
@@ -1187,6 +1192,17 @@ end
     for (a, b) in ((Inf, 10.0), (10.0, Inf))
         @test merge_smld(empty_nc(a), empty_nc(b); adjust_frames = true).n_frames == Inf
     end
+    # an offset from a count that is not finite moves no number: it throws
+    ff(nf) = NaNCountSMLD([Float64FrameEmitter(2.0, 1)], cam, nf, 1.0, Dict{String,Any}())
+    for nf in (Inf, NaN)
+        @test_throws InexactError merge_smld(ff(nf), ff(1.0); adjust_frames = true)
+    end
+    # an infinite frame stays infinite though the offset overflows its type
+    f16(f) = BasicSMLD([NullableFloatFrame16(f)], cam, 100_000, 1, Dict{String,Any}())
+    @test merge_smld(f16(1), f16(-Inf16); adjust_frames = true).emitters[2].frame === -Inf16
+    # a fractional count sum that the counts' type holds exactly is kept
+    real_nc(nf) = RealCountSMLD(Emitter2DFit{Float64}[], cam, nf, 1, Dict{String,Any}())
+    @test merge_smld(real_nc(Float16(0.5)), real_nc(2049//2); adjust_frames = true).n_frames == 1025
 end
 
 # Round six: an immutable type whose getter maps the stored frame; a setter that forwards to a

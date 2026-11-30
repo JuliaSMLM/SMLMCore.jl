@@ -112,8 +112,8 @@ the missing field (a `FieldError` from Julia 1.12, an `ErrorException` before).
   changed, so an emitter type with a `frame` field and no `dataset` field can be renumbered by
   frame, and immutable emitter types can be renumbered.
 - The interface an emitter type gives `merge_smld`: its frame and dataset are its `frame` and
-  `dataset` fields, read and written as fields (a mutable type through Base's `getproperty`
-  and `setproperty!`). A renumbered emitter is built from the input's fields, those two moved:
+  `dataset` fields, read and written as fields (a mutable type defines no `getproperty` or
+  `setproperty!` of its own). A renumbered emitter is built from the input's fields, those two moved:
   the fields that hold arrays or other objects are shared with the input emitter (fields left
   unset stay unset), as `cat_smld` shares whole emitters. A mutable type with an unset field
   before a `const` field that is set is deep-copied.
@@ -123,12 +123,12 @@ the missing field (a `FieldError` from Julia 1.12, an `ErrorException` before).
   renumbered as 0.1.0 renumbered every mutable emitter, through those methods:
   `c.frame = c.frame + offset`, then `c.dataset = c.dataset + offset`, on a deep copy `c`, so
   nothing they write into the emitter or the objects it holds reaches the input. An immutable
-  type is rebuilt from its
-  fields, as in 0.1.0, whatever its own `getproperty` reads.
+  type is rebuilt from its fields, as in 0.1.0, whatever its own `getproperty` reads.
 - A moved number is the exact sum, stored in the field's type (a field of a union or abstract
   type keeps the sum's own type, as in 0.1.0); one that does not fit throws an `OverflowError`
   or `InexactError`, as does a result count that cannot hold its value exactly. A NaN or
-  infinite float number, or `missing`, stays as it is.
+  infinite float number, or `missing`, stays as it is; an offset from a count that is not
+  finite moves nothing and throws an `InexactError`.
 - The first input's emitters (and, without renumbering, every input's) are the inputs' own
   objects, as in [`cat_smld`](@ref).
 - Metadata is a copy of the first input's, plus `"merged_from"` (the number of inputs),
@@ -276,12 +276,15 @@ _offset(d::Integer) = d isa Int || !(typemin(Int) <= d <= typemax(Int)) ? d : In
 _offset(d) = (w = _whole(d); w isa Integer ? _offset(w) : w)
 
 # `old + d`, exactly, as a `T`, or `nothing` when a `T` cannot hold it. Whole numbers are
-# summed as integers (no BigFloat precision is involved); a NaN or infinite number on either side
-# gives the float sum, in either order.
+# summed as integers (no BigFloat precision is involved). A NaN or infinite number on either
+# side stays as it is, in either order (a finite number is not added in its type, which could
+# overflow: -Inf16 moved by 100000 stays -Inf16); two of them give their float sum.
 function _sum_as(::Type{T}, old::Real, d::Real) where {T}
     T <: Real || return nothing
-    if (old isa AbstractFloat && !isfinite(old)) || (d isa AbstractFloat && !isfinite(d))
-        r = try convert(T, old + d) catch err; err isa InterruptException && rethrow(); nothing end
+    fo, fd = !(old isa AbstractFloat) || isfinite(old), !(d isa AbstractFloat) || isfinite(d)
+    if !(fo && fd)
+        v = fo ? d : fd ? old : old + d
+        r = try convert(T, v) catch err; err isa InterruptException && rethrow(); nothing end
         return r isa T ? r : nothing
     end
     o = _int_or_nothing(old)
@@ -292,7 +295,7 @@ function _sum_as(::Type{T}, old::Real, d::Real) where {T}
         _exact_sum(old, d)
     end
     r = try
-        q isa Rational ? convert(T, old) + convert(T, d) : convert(T, q)
+        convert(T, q)
     catch err
         err isa InterruptException && rethrow()
         return nothing
@@ -317,6 +320,7 @@ _exact(r, q::Rational) = isfinite(r) && Rational{BigInt}(r) == q
 function _moved_value(old, d)
     (old isa Real && d isa Real) || return old + d
     T = promote_type(typeof(old), typeof(d))
+    _check_offset(T, old, d)
     r = _sum_as(T, old, d)
     r === nothing && throw(InexactError(:merge_smld, T, (old, d)))
     return r
@@ -337,10 +341,15 @@ function _moved_field(::Type{FT}, old, d) where {FT}
         isequal(r, v) || r == v || throw(InexactError(:merge_smld, typeof(r), (old, d)))
         return r
     end
+    _check_offset(FT, old, d)
     r = _sum_as(FT, old, d)
     r === nothing && throw(InexactError(:merge_smld, FT, (old, d)))
     return r
 end
+# An offset from a count that is not finite (NaN, Inf) moves no number: it throws, whatever the
+# number (a count sum keeps such a count, as floats do).
+_check_offset(T, old, d) =
+    d isa AbstractFloat && !isfinite(d) && throw(InexactError(:merge_smld, T, (old, d)))
 
 # A mutable emitter whose type has its own `getproperty` or `setproperty!`: a deep copy, so
 # nothing they write can reach `e`, moved through them as 0.1.0 moved it (`c.frame += offset`,
