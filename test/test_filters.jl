@@ -742,6 +742,12 @@ struct OperatorNamedEmitter <: SMLMCore.AbstractEmitter
     var"in"::Function
     var"+"::Function
 end
+# An emitter whose z field may be left unset
+mutable struct UnsetZEmitter <: SMLMCore.AbstractEmitter
+    x::Float64
+    z::Real
+    UnsetZEmitter(x) = (e = new(); setfield!(e, :x, x); e)
+end
 function _filter_nested_local(s)
     tmp = 11
     @filter(s, begin tmp = 2; let; local tmp = 8; end; true end)
@@ -811,6 +817,18 @@ end
     t2 = BasicSMLD([Emitter2D{Float64}(9.0, 1.0, 1.0)], cam, 1, 1)
     frame = 2
     @test xs(@filter(s, length(@filter(t2, frame == 2)) == 1)) == [1.5]
+    # the outer emitter's property is read only when the inner emitter lacks it: an outer z
+    # left unset is never read when the inner emitters have z
+    t3 = BasicSMLD([Emitter3D{Float64}(1.0, 1.0, 3.0, 1000.0)], cam, 1, 1)
+    o3 = BasicSMLD([Emitter3D{Float64}(1.0, 1.0, -5.0, 1000.0)], cam, 1, 1)
+    ou = BasicSMLD([UnsetZEmitter(1.0)], cam, 1, 1)
+    @test length(@filter(ou, !isempty(@filter(t3, z > 0).emitters))) == 1
+    @test length(@filter(o3, !isempty(@filter(t3, z > 0).emitters))) == 1     # the inner's own z
+    @test length(@filter(o3, !isempty(@filter(t2, z < 0).emitters))) == 1     # the outer's z
+    @test length(@filter(o3, !isempty(@filter(t2, @isdefined(z)).emitters))) == 1
+    @test length(@filter(t2, !isempty(@filter(t2, @isdefined(z)).emitters))) == 0
+    # three deep: the innermost reads the outermost's z through the middle condition
+    @test length(@filter(o3, !isempty(@filter(t2, !isempty(@filter(t2, z < 0).emitters)).emitters))) == 1
 
     # Operators passed as values keep their meaning, even beside a property of that name
     @test xs(@filter(s, all((.>)([x], 0)))) == [0.5, 1.5]
@@ -1015,4 +1033,39 @@ end
 
     # `let q` with no value binds `q` in its body
     @test xs(@filter(s, let q; q = x; q > 1 end)) == [2.0]
+end
+
+@testset "@filter refuses an assignment into the emitter, wherever it is written" begin
+    cam = IdealCamera(64, 64, 0.1)
+    ems = [Emitter2DFit{Float64}(x, 1.0, 1000.0, 10.0, 0.01, 0.01, 50.0, 2.0; dataset = d)
+           for (x, d) in ((1.0, 1), (2.0, 2))]
+    s = BasicSMLD(ems, cam, 1, 2)
+    for ex in (:(@filter(s, @views e.dataset = 1)), :(@filter(s, let target = 1; e.dataset = target end)),
+               :(@filter(s, @views begin dataset = 1 end)), :(@filter(s, x > 0 && (e.photons += 1; true))),
+               :(@filter(s, begin e.dataset = 1; true end)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
+    @test [em.dataset for em in ems] == [1, 2] && all(em -> em.photons == 1000.0, ems)
+    # rebinding `e` itself, or assigning a local, is not a write into the emitter
+    @test length(@filter(s, begin e = 3; e == 3 end)) == 2
+    @test length(@filter(s, begin q = x; q > 1 end)) == 1
+    # a property only, with no caller variable of that name, inside @isdefined
+    @test length(@filter(s, @isdefined(x))) == 2
+    # a two-sided where bound binds its parameter
+    T = Float32
+    @test length(@filter(s, e isa (Emitter2DFit{T} where {Float64 <: T <: AbstractFloat}))) == 2
+end
+
+# A caller that compares a property with its own vector through a broadcast call with a keyword
+function _filter_near(smld, x, tol)
+    targets = x
+    kept = @filter(smld, any(isapprox.(x, targets, atol = tol)))
+    return kept, x
+end
+@testset "@filter: a broadcast keyword leaves the caller's variables alone" begin
+    cam = IdealCamera(64, 64, 0.1)
+    s = BasicSMLD([Emitter2D{Float64}(x, 1.0, 1000.0) for x in 1.0:6.0], cam, 1, 1)
+    kept, x = _filter_near(s, [2.0, 5.0], 0.1)
+    @test [e.x for e in kept.emitters] == [2.0, 5.0] && x == [2.0, 5.0]
+    @test Base.return_types(_filter_near, (typeof(s), Vector{Float64}, Float64))[1] <: Tuple{Any,Vector{Float64}}
 end

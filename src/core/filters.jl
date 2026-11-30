@@ -83,6 +83,10 @@ macro filter(smld, condition)
     value = _filter_value_expr(condition)
     value isa Expr && value.head === :(=) && throw(ArgumentError(string("@filter: the condition's ",
         "value `", value, "` is an assignment; write `==` to compare")))
+    # An assignment into the emitter would change the input data.
+    w = _filter_emitter_write(condition)
+    w === nothing || throw(ArgumentError(string("@filter: the condition assigns to the emitter, `",
+        w, "`, which would change the input; write `==` to compare")))
     e = gensym(:emitter)
     # `$expr` is the caller's value: bound once, where @filter is called, outside every name the
     # condition binds; a nested @filter's own `$` stay its own.
@@ -123,14 +127,17 @@ macro filter(smld, condition)
     return esc(Expr(:let, Expr(:(=), s, smld), call))
 end
 
-# The expression whose value the condition gives: the last of a block, the body of `@inbounds`.
+# The expression whose value the condition gives: the last of a block or of a `let` body, the
+# last argument of a macro call (`@inbounds x`, `@views x`).
 function _filter_value_expr(ex)
     while ex isa Expr
         if ex.head === :block
             i = findlast(a -> !(a isa LineNumberNode), ex.args)
             i === nothing && return ex
             ex = ex.args[i]
-        elseif ex.head === :macrocall && _macro_name(ex.args[1]) === Symbol("@inbounds")
+        elseif ex.head === :let
+            ex = ex.args[2]
+        elseif ex.head === :macrocall && length(ex.args) >= 3
             ex = ex.args[end]
         else
             return ex
@@ -138,14 +145,44 @@ function _filter_value_expr(ex)
     end
     return ex
 end
-_macro_name(m::Symbol) = m
-_macro_name(m::GlobalRef) = m.name
-_macro_name(m::Expr) = m.head === :. && m.args[end] isa QuoteNode ? m.args[end].value : nothing
-_macro_name(m) = nothing
+
+# The first assignment in the condition whose target is the emitter's property, or an element
+# of it (`e.dataset = 1`, `e.v[1] = 0`, `e.photons += 1`), anywhere outside quoted code; else
+# `nothing`.
+function _filter_emitter_write(ex)
+    ex isa Expr || return nothing
+    ex.head in (:quote, :inert) && return nothing
+    (ex.head === :(=) || _is_op_assign(ex.head)) && _filter_in_emitter(ex.args[1]) && return ex
+    for a in ex.args
+        w = _filter_emitter_write(a)
+        w === nothing || return w
+    end
+    return nothing
+end
+_filter_in_emitter(t) = t isa Expr && t.head in (:., :ref) && !isempty(t.args) &&
+    (t.args[1] === :e || _filter_in_emitter(t.args[1]))
 
 # A caller name that is not defined where @filter is called.
 struct _FilterUndefined end
 const _FILTER_UNDEFINED = _FilterUndefined()
+
+# A nested @filter's caller name, as the outer condition defines it: `f()` gives the outer
+# emitter's property or the outer caller's value (or `_FILTER_UNDEFINED`), and runs only when
+# the inner emitter lacks that property, so an outer property is never read when not needed.
+struct _FilterDeferred{F}
+    f::F
+end
+# The value of a caller name `c` for a read of property `p` the emitter `e` does not list: the
+# caller's value when defined, else `getproperty` (a property computed but not listed, or the
+# error for a missing one).
+@inline _filter_fallback(c, e, p::Symbol) = c === _FILTER_UNDEFINED ? getproperty(e, p) : c
+@inline _filter_fallback(c::_FilterDeferred, e, p::Symbol) = _filter_fallback(c.f(), e, p)
+# The value a bound name starts with when the emitter does not list it: the caller's, or `nothing`.
+@inline _filter_start(c) = c === _FILTER_UNDEFINED ? nothing : c
+@inline _filter_start(c::_FilterDeferred) = _filter_start(c.f())
+# Whether a caller name is defined.
+@inline _filter_defined(c) = c !== _FILTER_UNDEFINED
+@inline _filter_defined(c::_FilterDeferred) = _filter_defined(c.f())
 
 # Expression heads whose contents are not names of the condition: quoted code and the markers
 # that expanded macros leave.
@@ -195,9 +232,8 @@ _filter_targets(s::Symbol) = Symbol[s]
 function _filter_targets(ex::Expr)
     if ex.head in (:tuple, :parameters, :block)
         return reduce(vcat, (_filter_targets(a) for a in ex.args); init = Symbol[])
-    elseif ex.head === :where  # `f(x::T) where {T<:Real}` binds `T` too
-        return vcat(_filter_targets(ex.args[1]), _filter_where_params(ex))
-    elseif ex.head in (:kw, :..., :(=), :outer) || (ex.head === :(::) && length(ex.args) == 2)
+    elseif ex.head in (:kw, :..., :(=), :outer, :where) || (ex.head === :(::) && length(ex.args) == 2)
+        # (a `where`'s parameters are bound wherever it appears: `_filter_names!`)
         return _filter_targets(ex.args[1])
     elseif ex.head === :meta
         return reduce(vcat, (_filter_targets(a) for a in ex.args[2:end]); init = Symbol[])
@@ -208,10 +244,12 @@ function _filter_targets(ex::Expr)
 end
 _filter_targets(_) = Symbol[]
 
-# The parameters a `where` binds: `T` in `V{T} where T` and `f(x::T) where {T<:Real}`.
+# The parameters a `where` binds: `T` in `V{T} where T`, `f(x::T) where {T<:Real}` and
+# `where {Int <: T <: Real}`.
 _filter_where_params(ex::Expr) =
-    Symbol[p for p in (t isa Expr && t.head in (:<:, :>:) ? t.args[1] : t for t in ex.args[2:end])
-           if p isa Symbol]
+    Symbol[p for p in (_filter_where_param(t) for t in ex.args[2:end]) if p isa Symbol]
+_filter_where_param(t) = t isa Expr && t.head in (:<:, :>:) ? t.args[1] :
+    t isa Expr && t.head === :comparison && length(t.args) == 5 ? t.args[3] : t
 
 # The names a construct binds for its body that no assignment shows: the arguments of
 # `x -> ...`, the `catch` variable, a `let` variable given no value (`_filter_names!` finds the
@@ -250,7 +288,8 @@ function _filter_names!(names, binders, ex)
         (h === :where || length(args) == 2) && _filter_names!(names, binders, args[1])
     elseif h === :tuple
         for a in args
-            entry = a isa Expr && a.head in (:(=), :kw) && a.args[1] isa Symbol
+            # a named-tuple entry (`=`; a `kw` in a tuple is a broadcast call's keyword)
+            entry = a isa Expr && a.head === :(=) && a.args[1] isa Symbol
             _filter_names!(names, binders, entry ? a.args[2] : a)
         end
     else
@@ -281,7 +320,15 @@ function _filter_reads(ex, e::Symbol, free::Set{Symbol}, caller)
         n = args[1]
         return n isa Symbol && n in free ?
             :($(GlobalRef(Base, :hasproperty))($e, $(QuoteNode(n))) ||
-              $(caller[n]) !== $(GlobalRef(@__MODULE__, :_FILTER_UNDEFINED))) : ex
+              $(GlobalRef(@__MODULE__, :_filter_defined))($(caller[n]))) : ex
+    elseif h === :if && _filter_is_caller_read(ex, free)
+        # A nested @filter's read of its caller's name (`@isdefined(n) ? n : undefined`, which
+        # it makes where it is called): deferred, so this emitter's property is read only when
+        # the inner emitter lacks it.
+        n, p = args[2], QuoteNode(args[2])
+        get = :($(GlobalRef(Base, :getproperty))($e, $p))
+        return :($(GlobalRef(@__MODULE__, :_FilterDeferred))(
+            () -> $(GlobalRef(Base, :hasproperty))($e, $p) ? $get : $(caller[n])))
     elseif h === :kw
         return Expr(:kw, args[1], rw(args[2]))
     elseif h === :. && length(args) == 2 && args[2] isa QuoteNode
@@ -291,7 +338,8 @@ function _filter_reads(ex, e::Symbol, free::Set{Symbol}, caller)
     elseif h === :where
         return Expr(:where, rw(args[1]), args[2:end]...)
     elseif h === :tuple
-        entry(a) = a isa Expr && a.head in (:(=), :kw) && a.args[1] isa Symbol
+        # a named-tuple entry is `=`; a `kw` in a tuple is a broadcast call's keyword
+        entry(a) = a isa Expr && a.head === :(=) && a.args[1] isa Symbol
         # in a named tuple, a bare name is the entry's name too: `(x, y = 1)` is `(x = x, y = 1)`
         named = any(entry, args)
         return Expr(:tuple, (entry(a) ? Expr(a.head, a.args[1], rw(a.args[2])) :
@@ -314,8 +362,8 @@ function _filter_lookup(n::Symbol, e::Symbol, c::Symbol)
     n === :e && return e
     p = QuoteNode(n)
     get = :($(GlobalRef(Base, :getproperty))($e, $p))
-    undefined = GlobalRef(@__MODULE__, :_FILTER_UNDEFINED)
-    return :($(GlobalRef(Base, :hasproperty))($e, $p) ? $get : $c !== $undefined ? $c : $get)
+    return :($(GlobalRef(Base, :hasproperty))($e, $p) ? $get :
+             $(GlobalRef(@__MODULE__, :_filter_fallback))($c, $e, $p))
 end
 
 # The value a name the condition binds is given before the condition runs: the emitter's
@@ -324,8 +372,17 @@ end
 function _filter_value(n::Symbol, e::Symbol, c::Symbol)
     p = QuoteNode(n)
     get = :($(GlobalRef(Base, :getproperty))($e, $p))
-    undefined = GlobalRef(@__MODULE__, :_FILTER_UNDEFINED)
-    return :($(GlobalRef(Base, :hasproperty))($e, $p) ? $get : $c !== $undefined ? $c : nothing)
+    return :($(GlobalRef(Base, :hasproperty))($e, $p) ? $get :
+             $(GlobalRef(@__MODULE__, :_filter_start))($c))
+end
+
+# Whether `ex` is the read a nested @filter makes of its caller's name `n` in `free`:
+# `@isdefined(n) ? n : _FILTER_UNDEFINED`.
+function _filter_is_caller_read(ex::Expr, free)
+    length(ex.args) == 3 || return false
+    t, n, u = ex.args
+    return t isa Expr && t.head === :isdefined && length(t.args) == 1 && t.args[1] isa Symbol &&
+        n === t.args[1] && n in free && u == GlobalRef(@__MODULE__, :_FILTER_UNDEFINED)
 end
 
 # The `@filter` result: the emitters for which `keep` holds, with the input's camera, frame and
