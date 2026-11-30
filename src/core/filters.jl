@@ -87,6 +87,7 @@ julia> length(@filter(smld, frame == \$frame))
 macro filter(smld, condition)
     # `@filter(smld, dataset = 1)` is a slip for `==`; 0.1.0 wrote 1 into every emitter.
     _filter_check_value(condition, true)
+    _filter_check_returns(condition, true)
     e = gensym(:emitter)
     # `$expr` is the caller's value: bound once, where @filter is called, outside every name the
     # condition binds; a nested @filter's own `$` stay its own.
@@ -95,9 +96,10 @@ macro filter(smld, condition)
     # Other macros expand first, so the names found are those of the code they become.
     cond = macroexpand(__module__, cond; recursive = true)
     _filter_check_value(cond, false)
+    _filter_check_returns(cond, false)
     # An assignment into the emitter would change the input data.
-    w = _filter_emitter_write(condition, true)
-    w === nothing && (w = _filter_emitter_write(cond, false))
+    w = _filter_emitter_write(condition)
+    w === nothing && (w = _filter_emitter_write(cond))
     w === nothing || throw(ArgumentError(string("@filter: the condition assigns to the emitter, `",
         w, "`, which would change the input (to compare, write `==`; to change a copy, give it ",
         "another name: `c = deepcopy(e)`)")))
@@ -156,7 +158,9 @@ function _filter_check_value(ex, pre::Bool)
     elseif h === :return
         isempty(args) || check(args[1])
     elseif h === :try
-        check(args[1])
+        # with an `else` block, its last is the result when nothing is thrown, not the try body's
+        has_else = length(args) >= 5 && args[5] isa Expr
+        check(has_else ? args[5] : args[1])
         length(args) >= 3 && check(args[3])
     elseif h in (:&&, :||, :.&&, :.||, :if, :elseif)
         foreach(check, args)
@@ -167,6 +171,20 @@ function _filter_check_value(ex, pre::Bool)
     end
     return
 end
+# Every `return` in the condition gives its answer, wherever it stands (`photons > 1000 &&
+# return dataset = 1`), except inside a function the condition defines.
+function _filter_check_returns(ex, pre::Bool)
+    ex isa Expr || return
+    h, args = ex.head, ex.args
+    h in (:quote, :inert, :->, :function) && return
+    h === :(=) && _filter_is_signature(args[1]) && return
+    h === :return && !isempty(args) && _filter_check_value(args[1], pre)
+    foreach(a -> _filter_check_returns(a, pre), args)
+    return
+end
+# Whether an assignment's left side is a function signature (`f(x) = ...`).
+_filter_is_signature(t) = t isa Expr && (t.head === :call ||
+    (t.head in (:where, :(::)) && _filter_is_signature(t.args[1])))
 _macro_name(m::Symbol) = m
 _macro_name(m::GlobalRef) = m.name
 _macro_name(m::Expr) = m.head === :. && m.args[end] isa QuoteNode ? m.args[end].value : nothing
@@ -174,36 +192,38 @@ _macro_name(m) = nothing
 # Base macros whose value is their last argument's.
 const _FILTER_WRAPPERS = (Symbol("@inbounds"), Symbol("@views"), Symbol("@fastmath"))
 
-# The first assignment in the condition written through the name `e`: to `e.name` or an
-# element of it, plain, compound, broadcast, typed or destructured (`e.dataset = 1`,
-# `e.v[1] = 0`, `e.photons += 1`, `e.v .= 0`, `e.dataset::Int = 1`, `(e.dataset, t) = (1, 0)`),
-# anywhere outside quoted code; else `nothing`. Which object `e` names at an assignment is not
-# decided by syntax, so a name `e` the condition binds itself (a copy, a function's argument) is
-# treated alike: a copy to be changed takes another name. It is run on the condition as written
-# (`raw`, inside macro calls too, since an expansion can hide the target: `@views e.v[1] += 1`)
-# and after macros expand (a target a macro writes); a nested @filter's emitter function, already
-# checked by its own expansion, is skipped.
-function _filter_emitter_write(ex, raw::Bool)
+# The first assignment in the condition written through the name `e`, else `nothing`: an
+# assignment (plain, compound or broadcast) whose target is an expression that mentions `e`
+# anywhere but inside an index (`e.dataset = 1`, `e.v[1] = 0`, `e.photons += 1`, `e.v .= 0`,
+# `(e.dataset, t) = (1, 0)`, `(e::T).dataset = 1`, `view(e.v, :) .= 0`,
+# `getfield(e, :v)[1] = 0`; not `x[e.i] = 0`, nor `e = c`, which rebinds the name), outside
+# quoted code and function signatures. Which object `e` names there is not decided by syntax, so
+# a name `e` the condition binds itself (a copy, a function's argument) is treated alike: a copy
+# to be changed takes another name. It is run on the condition as written (inside macro calls
+# too, since an expansion can hide the target: `@views e.v[1] += 1`) and after macros expand (a
+# target a macro writes).
+function _filter_emitter_write(ex)
     ex isa Expr || return nothing
     h, args = ex.head, ex.args
     h in (:quote, :inert) && return nothing
-    !raw && _filter_is_smld_call(ex) && return nothing
-    if (h === :(=) || _is_op_assign(h)) && any(_filter_in_emitter, _filter_assigned(args[1]))
+    if (h === :(=) || _is_op_assign(h)) && args[1] isa Expr &&
+       !(h === :(=) && _filter_is_signature(args[1])) && _filter_mentions_e(args[1])
         return ex
     end
     for a in args
-        w = _filter_emitter_write(a, raw)
+        w = _filter_emitter_write(a)
         w === nothing || return w
     end
     return nothing
 end
-# The places an assignment's left side writes: itself, each element it destructures, through
-# a type annotation or a splat.
-_filter_assigned(t) = !(t isa Expr) ? Any[t] :
-    t.head === :tuple ? reduce(vcat, (_filter_assigned(a) for a in t.args); init = Any[]) :
-    t.head in (:(::), :...) && !isempty(t.args) ? _filter_assigned(t.args[1]) : Any[t]
-_filter_in_emitter(t) = t isa Expr && t.head in (:., :ref) && !isempty(t.args) &&
-    (t.args[1] === :e || _filter_in_emitter(t.args[1]))
+# Whether `x` mentions the name `e`, other than inside an index or quoted code.
+function _filter_mentions_e(x)
+    x === :e && return true
+    x isa Expr || return false
+    x.head in (:quote, :inert) && return false
+    x.head === :ref && return _filter_mentions_e(x.args[1])
+    return any(_filter_mentions_e, x.args)
+end
 # Whether `ex` is the call a nested @filter expands to, `_filter_smld(smld, emitter -> condition)`.
 _filter_is_smld_call(ex::Expr) = ex.head === :call && length(ex.args) == 3 &&
     ex.args[1] == GlobalRef(@__MODULE__, :_filter_smld)

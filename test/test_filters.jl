@@ -1112,6 +1112,26 @@ end
     end
     @test length(@filter(s, begin c = deepcopy(e); c.photons -= 1; c.photons == 999 end)) == 2
     @test [em.dataset for em in ems] == [1, 2] && all(em -> em.photons == 1000.0, ems)
+    # A `return` anywhere, `try` with `else` (its result, not the try body's), broadcast `||` and
+    # `⊻`, the last of a `catch` body; a write through `e` behind a type assertion or a view
+    for ex in (:(@filter(s, begin photons > 1000 && return dataset = 1; false end)),
+               :(@filter(s, try; true; catch; false; else; dataset = 1; end)),
+               :(@filter(s, (photons > 0) .|| (dataset = 1))), :(@filter(s, (photons > 0) .⊻ (dataset = 1))),
+               :(@filter(s, try; false; catch; dataset = 1; end)),
+               :(@filter(s, begin (e::Emitter2DFit).dataset = 1; true end)),
+               :(@filter(s, begin (e.v::Vector{Int})[1] = 0; true end)), :(@filter(s, begin (@view e.v[:]) .= 0; true end)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
+    # any target that mentions `e` outside an index; the first operand of `&&`; `@fastmath`
+    for ex in (:(@filter(s, begin getfield(e, :v)[1] = 0; true end)), :(@filter(s, begin view(e.v, 1:2) .= 0; true end)),
+               :(@filter(s, (photons = 1) && dataset == 2)), :(@filter(s, @fastmath @inbounds dataset = 1)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
+    # `e` only in an index writes the caller's vector, not the emitter
+    tally = [0, 0]
+    @test length(@filter(s, begin tally[e.dataset] += 1; true end)) == 2 && tally == [1, 1]
+    # an assignment in a try body that `else` follows is a statement
+    @test length(@filter(s, let t = 0; try; t = round(Int, x); catch; false; else; t > 1; end; end)) == 1
     # The truth positions not covered above: `elseif`, `xor`, broadcast `&` and `|`
     for ex in (:(@filter(s, if photons < 0; false; elseif x > 0; dataset = 1; else; false; end)),
                :(@filter(s, (photons > 0) ⊻ (dataset = 1))), :(@filter(s, (photons .> 0) .& (dataset = 1))),
