@@ -19,7 +19,8 @@ struct NoScalarMatrix{T} <: AbstractMatrix{T}
 end
 Base.size(z::NoScalarMatrix) = size(z.m)
 Base.getindex(::NoScalarMatrix, ::Int...) = error("scalar indexing is disallowed")
-Base.copyto!(dest::Matrix, src::NoScalarMatrix) = copyto!(dest, src.m)
+# (in its own element type only, as some device arrays)
+Base.copyto!(dest::Matrix{T}, src::NoScalarMatrix{T}) where {T} = copyto!(dest, src.m)
 
 @testset "Coordinate Conversion" begin
     @testset "Basic Conversions" begin
@@ -557,6 +558,22 @@ end
         @test_throws InexactError SCMOSCamera(4096, 1, 16, Float16(1))
         @test_throws InexactError IdealCamera(4096, 1, Float16(1))
         @test IdealCamera(2048, 1, Float16(1)).pixel_edges_x == Float16.(0:2048)
+        # a fractional Rational is rounded once, on Julia 1.10 too (its parts are not converted
+        # first: 100000 is past Float16's range)
+        c = SCMOSCamera(128, 1, 6501//100000, Float16(1); gain = 100001//100000)
+        @test c.gain === Float16(1) && isapprox(c.pixel_edges_x[2], 0.06501; atol = 1e-4)
+        @test all(diff(c.pixel_edges_x) .> 0)
+        @test SCMOSCamera(1, 1, Float16(0.1), [100001//100000;;]).readnoise == Float16[1;;]
+        # each part of the generated-edge check: exact for a whole-number pixel size (edges that
+        # still increase), finite, the endpoint; a pixel size that is not positive is not
+        # checked, nor a type that is not a float
+        @test_throws InexactError SCMOSCamera(1000, 1, 3, Float16(1))
+        @test_throws InexactError IdealCamera(1000, 1, Float16(3))
+        @test_throws InexactError IdealCamera(4, 4, -Inf)
+        @test_throws InexactError SCMOSCamera(70000, 1, Float16(1.5), Float16(1))
+        @test IdealCamera(4, 4, -0.1).pixel_edges_x[end] ≈ -0.4 && SCMOSCamera(4, 4, -0.1, 1.0) isa SCMOSCamera
+        @test SCMOSCamera(4, 1, 1//2, 1).pixel_edges_x == [0, 1//2, 1, 3//2, 2]
+        @test_throws InexactError compute_bin_edges(1:4, 1:4, NaN)
         # whole-number edges in any float type, BigFloat included, as in 0.1.0
         @test SCMOSCamera(49, 1, big(1.0), big(1.0)).pixel_edges_x == big.(0:49)
         # an integer map that refuses element reads is read once, in bulk

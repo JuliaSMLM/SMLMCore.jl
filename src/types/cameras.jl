@@ -5,7 +5,7 @@ Supertype of all camera types. A camera gives the pixel geometry of the full ima
 
 A concrete camera type has the fields `pixel_edges_x` and `pixel_edges_y`: the pixel edges in µm,
 increasing, `N + 1` of them for `N` pixels, starting at the camera's top-left corner, `(0, 0)`.
-Pixels need not be uniform. Constructors do not check that the edges increase from 0;
+Pixels need not be uniform. Constructors given edges do not check that they increase from 0;
 `physical_to_pixel*` and the uniform-pixel formulas assume it, and the cameras' displays assume
 uniform pixels (they report the first pixel's width). A camera of a crop of the sensor is the
 exception: its edges start at the crop's corner in sensor µm, so for uniform square pixels
@@ -69,7 +69,11 @@ Return the pixel edges in x and y (µm) of `length(centers_x)` × `length(center
 `pixel_size` is a number (square pixels) or a tuple `(size_x, size_y)` (rectangular pixels).
 `centers_x` and `centers_y` (`AbstractUnitRange`s) number a whole sensor's pixels from 0 or
 from 1, so `0:2` and `1:3` give the same edges; a range that starts anywhere else throws an
-`ArgumentError`. Each edge vector has the type of its pixel size.
+`ArgumentError`. Each edge vector has the type of its pixel size, checked as for
+[`IdealCamera`](@ref): whole-number edges that do not fit an integer type throw an
+`OverflowError` or `InexactError`, and float edges that are not finite, apart (for a positive
+pixel size) and, for a whole-number pixel size, exact throw an `InexactError` (a NaN pixel size
+gave NaN edges).
 
 # Example
 ```jldoctest
@@ -107,9 +111,9 @@ the crop's corner for a crop); see [Pixels and coordinates](@ref).
 - `IdealCamera(nx, ny, pixel_size)`: `nx` × `ny` pixels of `pixel_size` µm at the sample.
   `pixel_size` is a number (square pixels) or a tuple `(size_x, size_y)` of one type
   (rectangular pixels); `T` is its type. The edges `0, Δx, 2Δx, ...` are computed in `T`: whole
-  numbers that do not fit an integer `T` throw an `OverflowError`, and in a float `T` the edges
-  must be finite and apart, and exact for a whole-number pixel size, or an `InexactError` is
-  thrown (4096 pixels of 1 µm in `Float16`).
+  numbers that do not fit an integer `T` throw an `OverflowError` or `InexactError`, and in a
+  float `T` the edges must be finite, apart for a positive pixel size, and exact for a
+  whole-number one, or an `InexactError` is thrown (4096 pixels of 1 µm in `Float16`).
 - `IdealCamera(pixel_centers_x, pixel_centers_y, pixel_size)`: the same, with the whole
   sensor's pixels numbered by `AbstractUnitRange`s from 0 or from 1, so `0:511` and `1:512`
   give the same camera as `512`. A range that starts anywhere else throws an `ArgumentError`:
@@ -235,8 +239,9 @@ pixel size gives `100.0`); a mix of `Float32` and `Float64` gives `Float64`. Eve
 converted to `T`, and a map that is already a `Matrix{T}` is stored as given, not copied. A map
 of the wrong size throws a `DimensionMismatch`; a whole number (an edge, the pixel size, an edge
 it gives, a calibration value; an integer or a whole Rational) that `T` cannot hold exactly
-throws an `InexactError`, as do edges generated from a pixel size that `T` cannot keep finite and
-apart (4096 pixels of 1 µm in `Float16`).
+throws an `InexactError`, as do edges generated from a positive pixel size that `T` cannot keep
+finite and apart (4096 pixels of 1 µm in `Float16`). A fractional Rational is converted from its
+value (through `Float64` when its parts fit), not from its numerator and denominator in `T`.
 
 # Example
 A 2048 × 2048 sensor of 6.5 µm pixels behind a 100× objective has pixels of 0.065 µm at the
@@ -305,32 +310,36 @@ function _uniform_edges(::Type{T}, n::Integer, p) where {T}
 end
 
 # A vector or map as a `Vector{T}` or `Matrix{T}`, its values in order whatever its indices
-# (an offset array, say); one that already is one is kept as given. Whole numbers keep their
-# values in `T` exactly (a Float16 cannot hold 2049), or an `InexactError` is thrown.
+# (an offset array, say); one that already is one is kept as given. The source is read once,
+# in bulk, in its own element type (a device array may refuse element reads), and each value
+# converted as `_exact_convert` says.
 _as_vector(::Type{T}, v::Vector{T}) where {T} = v
 _as_vector(::Type{T}, v::AbstractVector) where {T} =
-    _check_whole(T, copyto!(Vector{T}(undef, length(v)), v), v)
+    T[_exact_convert(T, x) for x in _host(v)]
 _as_matrix(::Type{T}, m::Matrix{T}) where {T} = m
 _as_matrix(::Type{T}, m::AbstractMatrix) where {T} =
-    _check_whole(T, copyto!(Matrix{T}(undef, size(m)), m), m)
-function _check_whole(::Type{T}, out, src) where {T}
-    # an integer `T` already refused what it cannot hold, and a source with no exact numbers
-    # needs no check
-    (T <: Integer || typeintersect(eltype(src), _Exact) === Union{}) && return out
-    # the source's values, read once in bulk (a device array may refuse element reads)
-    host = src isa Array ? src : copyto!(Array{eltype(src)}(undef, size(src)), src)
-    for (a, b) in zip(out, host)
-        _is_whole(b) && a != b && throw(InexactError(:SCMOSCamera, T, b))
-    end
-    return out
-end
-# Whole numbers given exactly, an integer or a whole Rational (`2049//1`), which `T` must hold
-# as given; a fractional Rational is rounded into a float `T`, as any fraction is.
+    map(x -> _exact_convert(T, x), _host(m))::Matrix{T}
+_host(a::Array) = a
+_host(a::AbstractArray) = copyto!(Array{eltype(a)}(undef, size(a)), a)
+# A number in the camera's `T`. Whole numbers given exactly, an integer or a whole Rational
+# (`2049//1`), must be held as given, or an `InexactError` is thrown (a Float16 holds 2048, not
+# 2049); a fractional Rational is rounded into a float `T` from its value, as any fraction is.
 const _Exact = Union{Integer,Rational}
 _is_whole(x) = x isa Integer || (x isa Rational && isinteger(x))
-_exact_convert(::Type{T}, x::_Exact) where {T} =
-    (r = convert(T, x); !_is_whole(x) || r == x || throw(InexactError(:SCMOSCamera, T, x)); r)
+function _exact_convert(::Type{T}, x::_Exact) where {T}
+    r = T <: AbstractFloat && x isa Rational ? _rational_to(T, x) : convert(T, x)
+    !_is_whole(x) || r == x || throw(InexactError(:SCMOSCamera, T, x))
+    return r
+end
 _exact_convert(::Type{T}, x) where {T} = convert(T, x)
+# A Rational in a float type, without overflowing its numerator or denominator first (Julia
+# 1.10 converted each to `T`: `Float16(6501//100000)` gave 0).
+function _rational_to(::Type{T}, x::Rational) where {T<:AbstractFloat}
+    n, d = numerator(x), denominator(x)
+    small = abs(n) <= maxintfloat(Float64) && d <= maxintfloat(Float64)
+    T <: Union{Float16,Float32,Float64} && small && return T(Float64(n) / Float64(d))
+    return T(BigFloat(n) / BigFloat(d))
+end
 
 # A calibration value converted to the camera's `T`; `default` when not given.
 _camera_param(::Type{T}, x::Real, default) where {T} = _exact_convert(T, x)
