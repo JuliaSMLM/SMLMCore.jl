@@ -112,17 +112,19 @@ the missing field (a `FieldError` from Julia 1.12, an `ErrorException` before).
   changed, so an emitter type with a `frame` field and no `dataset` field can be renumbered by
   frame, and immutable emitter types can be renumbered.
 - The interface an emitter type gives `merge_smld`: its frame and dataset are its `frame` and
-  `dataset` fields, read and written as fields. A renumbered emitter is built from the input's
-  fields, those two moved: the fields that hold arrays or other objects are shared with the
-  input emitter (fields left unset stay unset), as `cat_smld` shares whole emitters. A mutable
-  type with an unset field before a `const` one is deep-copied.
-- A type whose own `getproperty` or `setproperty!` reads or writes the frame or dataset some
-  other way (a frame kept in a table, a setter that keeps another field in step) is outside
-  that interface, as an array type that breaks the `AbstractArray` interface is outside
-  Base's. It is renumbered as 0.1.0 renumbered it: an immutable one is rebuilt from its
-  fields; a mutable one is moved through its own methods, `c.frame = c.frame + offset` and
-  then `c.dataset = c.dataset + offset`, on a deep copy `c`, so nothing they write reaches the
-  input.
+  `dataset` fields, read and written as fields (a mutable type through Base's `getproperty`
+  and `setproperty!`). A renumbered emitter is built from the input's fields, those two moved:
+  the fields that hold arrays or other objects are shared with the input emitter (fields left
+  unset stay unset), as `cat_smld` shares whole emitters. A mutable type with an unset field
+  before a `const` field that is set is deep-copied.
+- A mutable type that defines its own `getproperty` or `setproperty!` is outside that
+  interface, whatever names its methods handle (`merge_smld` cannot tell which they change),
+  as an array type that breaks the `AbstractArray` interface is outside Base's. It is
+  renumbered as 0.1.0 renumbered every mutable emitter, through those methods:
+  `c.frame = c.frame + offset`, then `c.dataset = c.dataset + offset`, on a deep copy `c`, so
+  nothing they write into the emitter or the objects it holds reaches the input. An immutable
+  type is rebuilt from its
+  fields, as in 0.1.0, whatever its own `getproperty` reads.
 - A moved number is the exact sum, stored in the field's type (a field of a union or abstract
   type keeps the sum's own type, as in 0.1.0); one that does not fit throws an `OverflowError`
   or `InexactError`, as does a result count that cannot hold its value exactly. A NaN or
@@ -274,10 +276,11 @@ _offset(d::Integer) = d isa Int || !(typemin(Int) <= d <= typemax(Int)) ? d : In
 _offset(d) = (w = _whole(d); w isa Integer ? _offset(w) : w)
 
 # `old + d`, exactly, as a `T`, or `nothing` when a `T` cannot hold it. Whole numbers are
-# summed as integers (no BigFloat precision is involved); a NaN or infinite number stays as it is.
+# summed as integers (no BigFloat precision is involved); a NaN or infinite number on either side
+# gives the float sum, in either order.
 function _sum_as(::Type{T}, old::Real, d::Real) where {T}
     T <: Real || return nothing
-    if old isa AbstractFloat && !isfinite(old)
+    if (old isa AbstractFloat && !isfinite(old)) || (d isa AbstractFloat && !isfinite(d))
         r = try convert(T, old + d) catch err; err isa InterruptException && rethrow(); nothing end
         return r isa T ? r : nothing
     end

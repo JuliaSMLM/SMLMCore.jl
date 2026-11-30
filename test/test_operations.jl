@@ -1179,6 +1179,14 @@ end
     nc(nf) = NaNCountSMLD([fe], cam, nf, 1.0, Dict{String,Any}())
     @test isnan(merge_smld(nc(10.0), nc(NaN)).n_frames)
     @test isnan(merge_smld(nc(NaN), nc(10.0)).n_frames)
+    # summed when renumbering: a NaN or infinite count gives the float sum, in either order
+    empty_nc(nf) = NaNCountSMLD(Emitter2DFit{Float64}[], cam, nf, 1.0, Dict{String,Any}())
+    for (a, b) in ((NaN, 10.0), (10.0, NaN))
+        @test isnan(merge_smld(empty_nc(a), empty_nc(b); adjust_frames = true).n_frames)
+    end
+    for (a, b) in ((Inf, 10.0), (10.0, Inf))
+        @test merge_smld(empty_nc(a), empty_nc(b); adjust_frames = true).n_frames == Inf
+    end
 end
 
 # Round six: an immutable type whose getter maps the stored frame; a setter that forwards to a
