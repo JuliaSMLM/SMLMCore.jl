@@ -239,9 +239,10 @@ pixel size gives `100.0`); a mix of `Float32` and `Float64` gives `Float64`. Eve
 converted to `T`, and a map that is already a `Matrix{T}` is stored as given, not copied. A map
 of the wrong size throws a `DimensionMismatch`; a whole number (an edge, the pixel size, an edge
 it gives, a calibration value; an integer or a whole Rational) that `T` cannot hold exactly
-throws an `InexactError`, as do edges generated from a positive pixel size that `T` cannot keep
-finite and apart (4096 pixels of 1 µm in `Float16`). A fractional Rational is converted from its
-value (through `Float64` when its parts fit), not from its numerator and denominator in `T`.
+throws an `InexactError` (an `OverflowError` for an edge past an integer `T`), as do edges
+generated from a positive pixel size that `T` cannot keep finite and apart (4096 pixels of 1 µm
+in `Float16`) and a positive pixel size that becomes 0 in `T`. A fractional Rational is rounded
+once into a float `T`, from its value, not from its numerator and denominator in `T`.
 
 # Example
 A 2048 × 2048 sensor of 6.5 µm pixels behind a 100× objective has pixels of 0.065 µm at the
@@ -312,13 +313,19 @@ end
 # A vector or map as a `Vector{T}` or `Matrix{T}`, its values in order whatever its indices
 # (an offset array, say); one that already is one is kept as given. The source is read once,
 # in bulk, in its own element type (a device array may refuse element reads), and each value
-# converted as `_exact_convert` says.
+# converted as `_exact_convert` says; a fresh copy already of `T` (a view's) is kept as it is.
 _as_vector(::Type{T}, v::Vector{T}) where {T} = v
-_as_vector(::Type{T}, v::AbstractVector) where {T} =
-    T[_exact_convert(T, x) for x in _host(v)]
+_as_vector(::Type{T}, v::AbstractVector) where {T} = _converted(T, _host(v), v)
 _as_matrix(::Type{T}, m::Matrix{T}) where {T} = m
-_as_matrix(::Type{T}, m::AbstractMatrix) where {T} =
-    map(x -> _exact_convert(T, x), _host(m))::Matrix{T}
+_as_matrix(::Type{T}, m::AbstractMatrix) where {T} = _converted(T, _host(m), m)
+function _converted(::Type{T}, h::Array, src) where {T}
+    h isa Array{T} && h !== src && return h
+    out = similar(h, T)
+    for i in eachindex(out, h)
+        out[i] = _exact_convert(T, h[i])
+    end
+    return out
+end
 _host(a::Array) = a
 _host(a::AbstractArray) = copyto!(Array{eltype(a)}(undef, size(a)), a)
 # A number in the camera's `T`. Whole numbers given exactly, an integer or a whole Rational
@@ -333,12 +340,39 @@ function _exact_convert(::Type{T}, x::_Exact) where {T}
 end
 _exact_convert(::Type{T}, x) where {T} = convert(T, x)
 # A Rational in a float type, without overflowing its numerator or denominator first (Julia
-# 1.10 converted each to `T`: `Float16(6501//100000)` gave 0).
-function _rational_to(::Type{T}, x::Rational) where {T<:AbstractFloat}
-    n, d = numerator(x), denominator(x)
-    small = abs(n) <= maxintfloat(Float64) && d <= maxintfloat(Float64)
-    T <: Union{Float16,Float32,Float64} && small && return T(Float64(n) / Float64(d))
-    return T(BigFloat(n) / BigFloat(d))
+# 1.10 converted each to `T`: `Float16(6501//100000)` gave 0): the nearest value of a machine
+# float type, rounded once; in another float type (BigFloat), its own conversion.
+_rational_to(::Type{T}, x::Rational) where {T<:Union{Float16,Float32,Float64}} =
+    _nearest_float(T, Rational{BigInt}(x))
+_rational_to(::Type{T}, x::Rational) where {T<:AbstractFloat} = convert(T, x)
+
+# The `T` nearest `q` (ties to even), from integers alone, so it depends on no BigFloat
+# precision: m = n·2^s / d with 2^(p-1) ≤ m < 2^p for `T`'s precision p (smaller below the
+# normal range, where s stops at the subnormal limit), rounded by its remainder; past `T`'s
+# range, an infinity.
+function _nearest_float(::Type{T}, q::Rational{BigInt}) where {T<:Union{Float16,Float32,Float64}}
+    n, d = abs(numerator(q)), denominator(q)
+    iszero(n) && return zero(T)
+    iszero(d) && return numerator(q) > 0 ? T(Inf) : T(-Inf)  # a Rational infinity, 1//0
+    p = precision(T)
+    smax = p - 1 - exponent(floatmin(T))                     # 1074 for Float64
+    s = p - (ndigits(n; base = 2) - ndigits(d; base = 2))
+    lo, hi = big(2)^(p - 1), big(2)^p
+    while true
+        s = min(s, smax)
+        num, den = s >= 0 ? (n << s, d) : (n, d << -s)
+        m, r = divrem(num, den)
+        if m >= hi
+            s -= 1
+        elseif m < lo && s < smax
+            s += 1
+        else
+            c = cmp(2r, den)
+            (c > 0 || (c == 0 && isodd(m))) && (m += 1)
+            x = T(ldexp(Float64(m), -s))   # exact: m has at most p + 1 bits
+            return numerator(q) < 0 ? -x : x
+        end
+    end
 end
 
 # A calibration value converted to the camera's `T`; `default` when not given.
@@ -347,9 +381,15 @@ _camera_param(::Type{T}, x::AbstractMatrix{<:Real}, default) where {T} = _as_mat
 _camera_param(::Type{T}, ::Nothing, default) where {T} = convert(T, default)
 
 # Pixel size in x and y, in the camera's `T`.
-_pixel_sizes(::Type{T}, p::Real) where {T} = (_exact_convert(T, p), _exact_convert(T, p))
-_pixel_sizes(::Type{T}, p::Tuple{Real, Real}) where {T} =
-    (_exact_convert(T, p[1]), _exact_convert(T, p[2]))
+_pixel_sizes(::Type{T}, p::Real) where {T} = (_pixel_size(T, p), _pixel_size(T, p))
+_pixel_sizes(::Type{T}, p::Tuple{Real, Real}) where {T} = (_pixel_size(T, p[1]), _pixel_size(T, p[2]))
+# A positive pixel size stays positive in `T`, or an `InexactError` is thrown (`1//10^8` in
+# Float16 is 0, a camera of zero-width pixels).
+function _pixel_size(::Type{T}, p::Real) where {T}
+    r = _exact_convert(T, p)
+    p > 0 && !(r > 0) && throw(InexactError(:SCMOSCamera, T, p))
+    return r
+end
 
 function SCMOSCamera(
     nx::Integer,

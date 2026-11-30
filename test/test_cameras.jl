@@ -564,6 +564,10 @@ end
         @test c.gain === Float16(1) && isapprox(c.pixel_edges_x[2], 0.06501; atol = 1e-4)
         @test all(diff(c.pixel_edges_x) .> 0)
         @test SCMOSCamera(1, 1, Float16(0.1), [100001//100000;;]).readnoise == Float16[1;;]
+        # a Rational meeting a BigFloat is converted at BigFloat's precision; one meeting a
+        # Float64 is rounded once whatever BigFloat's precision
+        @test SCMOSCamera(4, 4, 1//10, big(1.5)).pixel_edges_x[2] == big(1) / 10
+        @test setprecision(() -> SCMOSCamera(4, 4, 0.5, 1.0; gain = 1//10).gain, BigFloat, 8) === 0.1
         # each part of the generated-edge check: exact for a whole-number pixel size (edges that
         # still increase), finite, the endpoint; a pixel size that is not positive is not
         # checked, nor a type that is not a float
@@ -574,6 +578,18 @@ end
         @test IdealCamera(4, 4, -0.1).pixel_edges_x[end] ≈ -0.4 && SCMOSCamera(4, 4, -0.1, 1.0) isa SCMOSCamera
         @test SCMOSCamera(4, 1, 1//2, 1).pixel_edges_x == [0, 1//2, 1, 3//2, 2]
         @test_throws InexactError compute_bin_edges(1:4, 1:4, NaN)
+        # a Rational is rounded once to the nearest value, whatever BigFloat's precision: an
+        # exactly representable gain stays exact, and a near tie rounds the right way
+        q = Rational(0.065)
+        @test setprecision(() -> SCMOSCamera(10, 1, 0.1, 1; gain = q).gain, BigFloat, 24) === 0.065
+        @test SCMOSCamera(1, 1, 0.1f0, 1f0; gain = 1073741887//1073741823).gain === nextfloat(1f0)
+        # a positive pixel size that becomes 0 in `T` throws; an integer edge past `T` overflows
+        @test_throws InexactError SCMOSCamera(3, 1, 1//100_000_000, Float16(1))
+        @test_throws OverflowError SCMOSCamera(100, 1, Int8(2), Int8(1))
+        # an abstract element type keeps working, and a view's fresh copy is kept
+        @test SCMOSCamera(Real[0, 1], Real[0, 1]; readnoise = [2.0;;]).readnoise == [2.0;;]
+        mv = view(fill(1.5f0, 2, 2), :, :)
+        @test SCMOSCamera(2, 2, 0.1f0, mv).readnoise == fill(1.5f0, 2, 2)
         # whole-number edges in any float type, BigFloat included, as in 0.1.0
         @test SCMOSCamera(49, 1, big(1.0), big(1.0)).pixel_edges_x == big.(0:49)
         # an integer map that refuses element reads is read once, in bulk
