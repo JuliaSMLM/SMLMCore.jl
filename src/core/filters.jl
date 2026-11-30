@@ -28,8 +28,8 @@ it assigns, a `where` parameter) keep Julia's own scope rules, as in
 runs, as the emitter's property or the caller's variable of that name (else `nothing`), and an
 assignment in the condition changes only that binding, never the caller's variable (a name it
 declares `global` is the module's). `e` follows the same rules, starting as the emitter: inside
-a construct that binds `e` (`e -> ...`, a generator or loop over `e`, `let e = ...`) it is that
-construct's, and `catch e` or `e = ...` assigns it, as in Julia. Operators (`>`, `in`, `&&`) are
+a construct that binds `e` (`e -> ...`, a generator or loop over `e` or `(i, e)`, `let e = ...`)
+it is that construct's, and `catch e`, `e = ...` or `(i, e) = ...` assigns it, as in Julia. Operators (`>`, `in`, `&&`) are
 never properties; keyword names, field names, types in `x::T` (read by Julia where the
 condition runs) and quoted code are not names. Other macros in the condition expand first. A
 free name inside a nested `@filter` is the inner emitter's property when it has one, and
@@ -137,8 +137,8 @@ macro filter(smld, condition)
 end
 
 # Throws when an expression whose value is taken as the condition's truth is an assignment: the
-# condition itself, the last of a block, a `let` body, the value of `return`, the last of a `try`
-# or `catch` body, each operand of `&&`, `||`, `&`, `|`, `!` or `xor` and their broadcast forms
+# condition itself, the last of a block, a `let` body, the last of a `try`
+# or `catch` body (the value of each `return` is checked by `_filter_check_returns`), each operand of `&&`, `||`, `&`, `|`, `!` or `xor` and their broadcast forms
 # (`(photons > 0) & (dataset = 1)`), the condition and branches of `if` and `?:`, and, before
 # macros expand (`pre`), the argument of `@inbounds`, `@views` or `@fastmath`, whose expansion
 # can hide it. An assignment that is an operand of a comparison, `(r = hypot(x, y)) > 2`, or a
@@ -155,8 +155,6 @@ function _filter_check_value(ex, pre::Bool)
         i === nothing || check(args[i])
     elseif h === :let
         check(args[2])
-    elseif h === :return
-        isempty(args) || check(args[1])
     elseif h === :try
         # with an `else` block, its last is the result when nothing is thrown, not the try body's
         has_else = length(args) >= 5 && args[5] isa Expr
@@ -179,6 +177,8 @@ function _filter_check_returns(ex, pre::Bool)
     h in (:quote, :inert, :->, :function) && return
     h === :(=) && _filter_is_signature(args[1]) && return
     h === :return && !isempty(args) && _filter_check_value(args[1], pre)
+    # the test of any `if` or `while` is taken as truth too (`if (good = true) ...`)
+    h in (:if, :elseif, :while) && !isempty(args) && _filter_check_value(args[1], pre)
     foreach(a -> _filter_check_returns(a, pre), args)
     return
 end
@@ -196,7 +196,8 @@ const _FILTER_WRAPPERS = (Symbol("@inbounds"), Symbol("@views"), Symbol("@fastma
 # assignment (plain, compound or broadcast) whose target is an expression that mentions `e`
 # anywhere but inside an index (`e.dataset = 1`, `e.v[1] = 0`, `e.photons += 1`, `e.v .= 0`,
 # `(e.dataset, t) = (1, 0)`, `(e::T).dataset = 1`, `view(e.v, :) .= 0`,
-# `getfield(e, :v)[1] = 0`; not `x[e.i] = 0`, nor `e = c`, which rebinds the name), outside
+# `getfield(e, :v)[1] = 0`; not `x[e.i] = 0`, nor `e = c`, `(i, e) = t` or `e::Int = 3`, which
+# bind the name), outside
 # quoted code and function signatures. Which object `e` names there is not decided by syntax, so
 # a name `e` the condition binds itself (a copy, a function's argument) is treated alike: a copy
 # to be changed takes another name. It is run on the condition as written (inside macro calls
@@ -206,8 +207,8 @@ function _filter_emitter_write(ex)
     ex isa Expr || return nothing
     h, args = ex.head, ex.args
     h in (:quote, :inert) && return nothing
-    if (h === :(=) || _is_op_assign(h)) && args[1] isa Expr &&
-       !(h === :(=) && _filter_is_signature(args[1])) && _filter_mentions_e(args[1])
+    if (h === :(=) || _is_op_assign(h)) && !(h === :(=) && _filter_is_signature(args[1])) &&
+       _filter_written_through_e(args[1], startswith(String(h), "."))
         return ex
     end
     for a in args
@@ -216,14 +217,32 @@ function _filter_emitter_write(ex)
     end
     return nothing
 end
+# Whether an assignment's target `t` writes through `e`. A bare name binds, alone, in a tuple, in
+# `(; ...)`, typed (`e::Int`, the name and not its type) or splatted, so `(i, e) = t`,
+# `for (i, e) in xs` and `local e::Int = 3` bind `e`; the name `e` itself under a broadcast
+# assignment (`dot`) writes into what it names (`e .= 0`). Any other part (a property, an index,
+# a call) writes through `e` when it mentions it.
+function _filter_written_through_e(t, dot::Bool)
+    t === :e && return dot
+    t isa Expr || return false
+    t.head in (:tuple, :parameters) && return any(a -> _filter_written_through_e(a, dot), t.args)
+    t.head in (:(::), :...) && !isempty(t.args) && return _filter_written_through_e(t.args[1], dot)
+    return _filter_mentions_e(t)
+end
 # Whether `x` mentions the name `e`, other than inside an index or quoted code.
 function _filter_mentions_e(x)
     x === :e && return true
     x isa Expr || return false
     x.head in (:quote, :inert) && return false
     x.head === :ref && return _filter_mentions_e(x.args[1])
+    # an indexing call, as `@view tally[e.dataset, :]` expands: only the indexed object counts
+    x.head === :call && length(x.args) >= 2 && _filter_is_index_call(x.args[1]) &&
+        return _filter_mentions_e(x.args[2])
     return any(_filter_mentions_e, x.args)
 end
+_filter_is_index_call(f) = (f isa Symbol ? f : f isa GlobalRef ? f.name : f isa Function ? nameof(f) :
+    f isa Expr && f.head === :. && f.args[end] isa QuoteNode ? f.args[end].value : nothing) in
+    (:view, :maybeview, :getindex, :dotview)
 # Whether `ex` is the call a nested @filter expands to, `_filter_smld(smld, emitter -> condition)`.
 _filter_is_smld_call(ex::Expr) = ex.head === :call && length(ex.args) == 3 &&
     ex.args[1] == GlobalRef(@__MODULE__, :_filter_smld)

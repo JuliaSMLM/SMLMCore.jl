@@ -1048,6 +1048,10 @@ end
 macro _filter_above(name, kw)
     return esc(:($name > $(kw.args[2])))
 end
+# A macro whose expansion returns an assignment
+macro _filter_return_slip()
+    return esc(:(return dataset = 1))
+end
 
 @testset "@filter refuses an assignment into the emitter, wherever it is written" begin
     cam = IdealCamera(64, 64, 0.1)
@@ -1127,9 +1131,17 @@ end
                :(@filter(s, (photons = 1) && dataset == 2)), :(@filter(s, @fastmath @inbounds dataset = 1)))
         @test_throws ArgumentError macroexpand(@__MODULE__, ex)
     end
-    # `e` only in an index writes the caller's vector, not the emitter
+    # `e` only in an index writes the caller's vector, not the emitter, through `@view` too
     tally = [0, 0]
     @test length(@filter(s, begin tally[e.dataset] += 1; true end)) == 2 && tally == [1, 1]
+    tally2 = zeros(Int, 2, 2)
+    @test length(@filter(s, begin (@view tally2[e.dataset, :]) .+= 1; true end)) == 2 && tally2 == ones(Int, 2, 2)
+    # a broadcast into the name `e` writes into what it names; an assignment as an `if` test
+    # anywhere is taken as truth
+    for ex in (:(@filter(s, let e = e.v; e .= 0; true end)),
+               :(@filter(s, begin good = photons < 0; if (good = true); return true; end; false end)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
     # an assignment in a try body that `else` follows is a statement
     @test length(@filter(s, let t = 0; try; t = round(Int, x); catch; false; else; t > 1; end; end)) == 1
     # The truth positions not covered above: `elseif`, `xor`, broadcast `&` and `|`
@@ -1140,6 +1152,31 @@ end
     end
     # A macro's own arguments are its own: only the code it becomes is checked
     @test length(@filter(s, @_filter_above x threshold=1.5)) == 1
+    # Each pass of the `return` check: a `return` of an assignment hidden by `@inbounds` (before
+    # macros expand) and one a macro writes (after)
+    for ex in (:(@filter(s, begin x > 1.5 && return @inbounds dataset = 1; false end)),
+               :(@filter(s, begin x > 1.5 && @_filter_return_slip; false end)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
+    # a function the condition defines is its own: its `return` is not the condition's, and a
+    # signature naming `e` is not a write
+    @test length(@filter(s, begin g = a -> (return t = a > 1); g(dataset) end)) == 1
+    @test length(@filter(s, begin f(a) = (return t = a > 1); f(dataset) end)) == 1
+    @test length(@filter(s, begin k(a::T) where {T} = (return t = a > 1); k(dataset) end)) == 1
+    @test length(@filter(s, begin function h(a); return t = a > 1; end; h(dataset) end)) == 1
+    @test length(@filter(s, begin ok(e) = e.x > 1.5; ok(e) end)) == 1
+    # binding the name `e` by destructuring, in a loop or a generator, or with a type, is not a
+    # write into the emitter
+    others = [(1, 2.0), (2, 3.0)]
+    @test length(@filter(s, any(e > 2.5 for (i, e) in others) && x > 1.5)) == 1
+    @test length(@filter(s, begin n = 0; for (i, e) in others; n += e > 2.5; end; n == 1 && x > 1.5 end)) == 1
+    @test length(@filter(s, sum(e for (_, e) in others) > 4 && x > 1.5)) == 1
+    @test length(@filter(s, let (i, e) = (1, 2); e == 2 && x > 1.5 end)) == 1
+    @test length(@filter(s, begin (i, e) = (1, 2); e == 2 && x > 1.5 end)) == 1
+    @test length(@filter(s, begin (e, rest...) = (1, 2, 3); e == 1 && x > 1.5 end)) == 1
+    @test length(@filter(s, begin (; e) = (e = 5,); e == 5 && x > 1.5 end)) == 1
+    @test length(@filter(s, begin local e::Int = 3; e == 3 && x > 1.5 end)) == 1
+    @test [em.dataset for em in ems] == [1, 2] && all(em -> em.photons == 1000.0, ems)
 end
 
 # A caller that compares a property with its own vector through a broadcast call with a keyword
