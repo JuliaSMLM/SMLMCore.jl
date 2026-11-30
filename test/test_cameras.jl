@@ -13,6 +13,13 @@ end
 Base.size(z::ZeroBasedMatrix) = size(z.m)
 Base.axes(z::ZeroBasedMatrix) = map(n -> 0:n-1, size(z.m))
 Base.getindex(z::ZeroBasedMatrix, i::Int, j::Int) = z.m[i+1, j+1]
+# A matrix that, like a device array, copies in bulk but refuses element reads
+struct NoScalarMatrix{T} <: AbstractMatrix{T}
+    m::Matrix{T}
+end
+Base.size(z::NoScalarMatrix) = size(z.m)
+Base.getindex(::NoScalarMatrix, ::Int...) = error("scalar indexing is disallowed")
+Base.copyto!(dest::Matrix, src::NoScalarMatrix) = copyto!(dest, src.m)
 
 @testset "Coordinate Conversion" begin
     @testset "Basic Conversions" begin
@@ -536,6 +543,13 @@ end
         @test_throws InexactError SCMOSCamera(1, 1, 2049, Float16(1))
         @test_throws InexactError SCMOSCamera(1, 1, Float16(0.1), Float16(1); offset = 2049)
         @test_throws InexactError SCMOSCamera(1, 1, Float16(0.1), [2049;;])
+        # and edges generated from a whole-number pixel size
+        @test SCMOSCamera(2048, 1, 1, Float16(1)).pixel_edges_x == Float16.(0:2048)
+        @test_throws InexactError SCMOSCamera(4096, 1, 1, Float16(1))
+        @test_throws InexactError SCMOSCamera(1, 1, (2049, 1), Float16(1))
+        # a map of floats is copied once, never read element by element (a device array)
+        m = NoScalarMatrix(fill(1.6f0, 2, 2))
+        @test SCMOSCamera(2, 2, 0.1f0, m).readnoise == fill(1.6f0, 2, 2)
         # A union of float types promotes; counts below 0 and missing edges are refused
         v = Union{Float32,Float64}[0f0, 1.0]
         @test SCMOSCamera(v, v; readnoise = 1f0) isa SCMOSCamera{Float64}

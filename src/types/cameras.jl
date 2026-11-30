@@ -211,7 +211,8 @@ promoted type of the numbers given: the pixel size (or the edges), `readnoise`, 
 `SCMOSCamera{Float32}`; whole numbers take the type of the rest (`offset = 100` with a `Float64`
 pixel size gives `100.0`); a mix of `Float32` and `Float64` gives `Float64`. Every value is
 converted to `T`, and a map that is already a `Matrix{T}` is stored as given, not copied. A map
-of the wrong size throws a `DimensionMismatch`.
+of the wrong size throws a `DimensionMismatch`; a whole number (an edge, the pixel size, an edge
+it gives, a calibration value) that `T` cannot hold exactly throws an `InexactError`.
 
 # Example
 A 2048 × 2048 sensor of 6.5 µm pixels behind a 100× objective has pixels of 0.065 µm at the
@@ -266,7 +267,16 @@ _number_type(T::Type) = T isa Union ? promote_type(Base.uniontypes(T)...) : T
 # floats as a range, as in 0.1.0.
 function _uniform_edges(::Type{T}, n::Integer, p) where {T}
     T <: Integer && return T[Base.checked_mul(convert(T, i), p) for i in 0:n]
-    return collect(T, range(zero(T), n * p, length = n + 1))
+    edges = collect(T, range(zero(T), n * p, length = n + 1))
+    # a whole-number pitch gives whole-number edges, each held exactly in `T` or refused (a
+    # Float16 holds 2048, not 2049)
+    if isinteger(p)
+        q = BigInt(p)
+        for (i, x) in enumerate(edges)
+            x == (i - 1) * q || throw(InexactError(:SCMOSCamera, T, (i - 1) * q))
+        end
+    end
+    return edges
 end
 
 # A vector or map as a `Vector{T}` or `Matrix{T}`, its values in order whatever its indices
@@ -279,7 +289,10 @@ _as_matrix(::Type{T}, m::Matrix{T}) where {T} = m
 _as_matrix(::Type{T}, m::AbstractMatrix) where {T} =
     _check_whole(T, copyto!(Matrix{T}(undef, size(m)), m), m)
 function _check_whole(::Type{T}, out, src) where {T}
-    for (a, b) in zip(out, src)
+    # an integer `T` already refused what it cannot hold, and a source with no whole numbers
+    # needs no check (nor a second read, which a device array may not allow element by element)
+    (T <: Integer || typeintersect(eltype(src), Integer) === Union{}) && return out
+    for (a, b) in zip(out, src isa Array ? src : collect(src))
         b isa Integer && a != b && throw(InexactError(:SCMOSCamera, T, b))
     end
     return out
