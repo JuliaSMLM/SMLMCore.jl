@@ -46,7 +46,8 @@ Pixels are labeled `(x, y) = (col, row)`; arrays are indexed `[row, col]`.
 - Columns and rows are numbered from 1, so pixel `(1, 1)` is the top-left pixel.
 - A camera stores its pixel edges, `pixel_edges_x` and `pixel_edges_y`: `N + 1` edges per axis
   for `N` pixels, increasing, from 0 for a whole sensor (a crop's start at its corner, below).
-  Constructors do not check this; `physical_to_pixel*` and the
+  Constructors given edges do not check this (those given a pixel size check the edges they
+  generate); `physical_to_pixel*` and the
   uniform-pixel formulas assume it, and the cameras' displays assume uniform pixels (they report
   the first pixel's width).
 - With uniform pixels of `Δx` × `Δy`, pixel `(col, row)` of a whole sensor covers
