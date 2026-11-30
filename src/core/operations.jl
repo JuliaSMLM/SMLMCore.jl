@@ -111,27 +111,18 @@ the missing field (a `FieldError` from Julia 1.12, an `ErrorException` before).
   when an input lists the same emitter object more than once. Only the requested numbers are
   changed, so an emitter type with a `frame` field and no `dataset` field can be renumbered by
   frame, and immutable emitter types can be renumbered.
-- A renumbered emitter whose type has no `getproperty` or `setproperty!` of its own is built
-  from the input's fields, its `frame` and `dataset` fields moved: the fields that hold arrays
-  or other objects are shared with the input emitter (fields left unset stay unset), as
-  `cat_smld` shares whole emitters. A mutable type with an unset field before a `const` one is
-  deep-copied.
-- A mutable type with its own `getproperty` or `setproperty!` (a frame read from a table, a
-  setter that keeps another field in step), or an immutable one with its own `setproperty!`, is
-  deep-copied and moved through them, so nothing they write can reach the input. Both
-  `e.frame` and `e.dataset` are read on the copy before either is set (0.1.0 read the dataset
-  after setting the frame), then the frame is set first, as in 0.1.0. The setter is given
-  `e.frame + offset`, as in 0.1.0; one that refuses that type (a `TypeError` or `MethodError`)
-  is given the sum in the property's own type instead. Afterwards both numbers are read twice:
-  each moved number must read as set and the other as before, or the merge throws an
-  `ArgumentError` (a setter that changes the other number or stores a value other than the one
-  given, such as a clamp; a getter that reads another value). A getter that cannot read a moved
-  number throws its own error.
-- An immutable type with its own `getproperty` is rebuilt from the fields of a deep copy, as
-  0.1.0 rebuilt it from its fields, and its numbers are then read twice: each must read as the
-  input's moved by the offset, or the merge throws an `ArgumentError` (a getter that maps the
-  stored frame to another, such as a sentinel or a zero-based count).
-- Storage that `deepcopy` cannot copy, such as memory behind a raw pointer, is not supported.
+- The interface an emitter type gives `merge_smld`: its frame and dataset are its `frame` and
+  `dataset` fields, read and written as fields. A renumbered emitter is built from the input's
+  fields, those two moved: the fields that hold arrays or other objects are shared with the
+  input emitter (fields left unset stay unset), as `cat_smld` shares whole emitters. A mutable
+  type with an unset field before a `const` one is deep-copied.
+- A type whose own `getproperty` or `setproperty!` reads or writes the frame or dataset some
+  other way (a frame kept in a table, a setter that keeps another field in step) is outside
+  that interface, as an array type that breaks the `AbstractArray` interface is outside
+  Base's. It is renumbered as 0.1.0 renumbered it: an immutable one is rebuilt from its
+  fields; a mutable one is moved through its own methods, `c.frame = c.frame + offset` and
+  then `c.dataset = c.dataset + offset`, on a deep copy `c`, so nothing they write reaches the
+  input.
 - A moved number is the exact sum, stored in the field's type (a field of a union or abstract
   type keeps the sum's own type, as in 0.1.0); one that does not fit throws an `OverflowError`
   or `InexactError`, as does a result count that cannot hold its value exactly. A NaN or
@@ -231,16 +222,16 @@ end
 merge_smld(smlds::AbstractSMLD...; kwargs...) = merge_smld(collect(smlds); kwargs...)
 
 # Function barrier: `emitters` has a concrete type here even when the input vector does not.
-# `cache` holds, for the whole merge, whether each emitter type has its own property methods.
+# `cache` holds, for the whole merge, whether each emitter type is mutable with its own property
+# methods, and so is moved through them on a deep copy as in 0.1.0.
 function _append_renumbered!(dest, emitters, df::Real, dd::Real, cache::IdDict{Any,Any})
     for e in emitters
         T = typeof(e)
         # no closure here: with a run-time T, building one per emitter costs more than the move
-        flags = get(cache, T, nothing)
-        flags === nothing && (flags = cache[T] = (_has_own_getter(T), _has_own_setter(T)))
-        getter, setter = flags::NTuple{2,Bool}
-        push!(dest, setter || (getter && ismutabletype(T)) ? _renumbered_by_property(e, df, dd, getter, setter) :
-                    getter ? _renumbered_checked(e, df, dd) : _renumbered(e, df, dd))
+        own = get(cache, T, nothing)
+        own === nothing &&
+            (own = cache[T] = ismutabletype(T) && (_has_own_getter(T) || _has_own_setter(T)))
+        push!(dest, own::Bool ? _renumbered_by_property(e, df, dd) : _renumbered(e, df, dd))
     end
     return dest
 end
@@ -248,7 +239,8 @@ end
 # Whether `E` has a `getproperty` or `setproperty!` method other than Base's field access,
 # wherever that method is defined.
 _own_method(f, sig, default) = any(m -> m !== default, methods(f, sig))
-_has_own_getter(E::Type) = _own_method(getproperty, Tuple{E,Symbol}, which(getproperty, Tuple{Any,Symbol}))
+_has_own_getter(E::Type) =
+    _own_method(getproperty, Tuple{E,Symbol}, which(getproperty, Tuple{Any,Symbol}))
 _has_own_setter(E::Type) =
     _own_method(setproperty!, Tuple{E,Symbol,Any}, which(setproperty!, Tuple{Any,Symbol,Any}))
 
@@ -333,104 +325,29 @@ end
 _moved_field(::Type{FT}, old::Integer, d::Integer) where {FT<:Integer} =
     convert(FT, Base.checked_add(promote(old, d)...))
 function _moved_field(::Type{FT}, old, d) where {FT}
-    isconcretetype(FT) || return convert(FT, _moved_value(old, d))
+    (old isa Real && d isa Real) || return convert(FT, old + d)   # `missing` stays as it is
+    if !isconcretetype(FT)
+        v = _moved_value(old, d)
+        r = convert(FT, v)
+        # a union field can convert the sum to a narrower float, which can round it; the error
+        # names that concrete type (an `InexactError` for a union type cannot be printed)
+        isequal(r, v) || r == v || throw(InexactError(:merge_smld, typeof(r), (old, d)))
+        return r
+    end
     r = _sum_as(FT, old, d)
     r === nothing && throw(InexactError(:merge_smld, FT, (old, d)))
     return r
 end
 
-# A number a property holds, or `_UNREADABLE` when it cannot be read (no such field behind
-# Base's getter, a field left unset, or a getter that throws).
-struct _Unreadable end
-const _UNREADABLE = _Unreadable()
-function _number_or_unreadable(c, s::Symbol, getter::Bool)
-    getter || return hasfield(typeof(c), s) && isdefined(c, s) ? getfield(c, s) : _UNREADABLE
-    return try
-        getproperty(c, s)
-    catch err
-        err isa InterruptException && rethrow()
-        _UNREADABLE
-    end
-end
-# A moved number must be readable: its getter's error propagates.
-_number_now(c, s, moved, getter) = moved ? getproperty(c, s) : _number_or_unreadable(c, s, getter)
-
-# Whether `now` is `old` moved by `d`, exactly.
-function _moves_to(now, old, d)
-    iszero(d) && return isequal(now, old)
-    (old isa Real && now isa Real && !(old isa AbstractFloat && !isfinite(old))) ||
-        return isequal(now, old + d)
-    return _exact(now, _exact_sum(old, d))
-end
-
-@noinline _not_as_set(e) = throw(ArgumentError(string(typeof(e), "'s getproperty or setproperty! ",
-    "does not leave the frame and dataset as merge_smld sets them (a setter that changes the ",
-    "other number or stores a value other than the one given, or a getter that reads another ",
-    "value), so it cannot renumber it")))
-
-# A deep copy of `e` with its numbers moved through its own property methods, so nothing they
-# write can reach `e`. The setter is given `e.frame + offset`, as in 0.1.0 (exact, in that sum's
-# type; Base's setter is given it in the field's type, which must hold it exactly); a setter that
-# refuses that type (a TypeError or MethodError) is given it in the property's own type instead.
-function _renumbered_by_property(e, df, dd, getter::Bool, setter::Bool)
-    try
-        return _renumbered_through(e, df, dd, getter, setter, false)
-    catch err
-        setter && (err isa TypeError || err isa MethodError) || rethrow()
-        try
-            return _renumbered_through(e, df, dd, getter, setter, true)
-        catch
-            throw(err)
-        end
-    end
-end
-
-# The value given to `setproperty!` for a moved number.
-function _setter_value(E::Type, s::Symbol, old, d, setter::Bool, own_type::Bool)
-    T = own_type ? typeof(old) :
-        !setter && hasfield(E, s) && isconcretetype(fieldtype(E, s)) ? fieldtype(E, s) : nothing
-    T === nothing && return _moved_value(old, d)
-    r = old isa Real && d isa Real ? _sum_as(T, old, d) : nothing
-    r === nothing && throw(InexactError(:merge_smld, T, (old, d)))
-    return r
-end
-
-# Both numbers are read on the copy and both moves computed before either is set (0.1.0 read the
-# dataset after setting the frame), and the frame is set first, as in 0.1.0. Afterwards each moved
-# number must read as set and the other as before, twice over (a getter that changes the other
-# number when read is caught too), or the merge is refused with an ArgumentError.
-function _renumbered_through(e, df, dd, getter, setter, own_type)
+# A mutable emitter whose type has its own `getproperty` or `setproperty!`: a deep copy, so
+# nothing they write can reach `e`, moved through them as 0.1.0 moved it (`c.frame += offset`,
+# then `c.dataset += offset`), with the sum exact in its own type. What the type's methods then
+# store and read is the result.
+function _renumbered_by_property(e, df, dd)
     c = deepcopy(e)
-    E = typeof(c)
-    mf, md = !iszero(df), !iszero(dd)
-    f0 = _number_now(c, :frame, mf, getter)
-    d0 = _number_now(c, :dataset, md, getter)
-    f = mf ? _setter_value(E, :frame, f0, df, setter, own_type) : f0
-    d = md ? _setter_value(E, :dataset, d0, dd, setter, own_type) : d0
-    mf && setproperty!(c, :frame, f)
-    md && setproperty!(c, :dataset, d)
-    for _ in 1:2
-        isequal(_number_now(c, :frame, mf, getter), f) &&
-            isequal(_number_now(c, :dataset, md, getter), d) || _not_as_set(e)
-    end
+    iszero(df) || (c.frame = _moved_value(c.frame, df))
+    iszero(dd) || (c.dataset = _moved_value(c.dataset, dd))
     return c
-end
-
-# An immutable emitter with its own getter: rebuilt from the fields of a deep copy (the getter
-# may write into objects the emitter holds), as 0.1.0 rebuilt it from its fields; afterwards its
-# numbers must read as `e`'s moved by the offsets, twice over, or the merge is refused (a getter
-# that maps the stored number to another, such as a sentinel or a zero-based count).
-function _renumbered_checked(e, df, dd)
-    c = deepcopy(e)
-    mf, md = !iszero(df), !iszero(dd)
-    f0 = _number_now(c, :frame, mf, true)
-    d0 = _number_now(c, :dataset, md, true)
-    r = _renumbered(c, df, dd)
-    for _ in 1:2
-        _moves_to(_number_now(r, :frame, mf, true), f0, df) &&
-            _moves_to(_number_now(r, :dataset, md, true), d0, dd) || _not_as_set(e)
-    end
-    return r
 end
 
 # A new emitter equal to `e` except that its frame and dataset fields are moved by `df` and `dd`;
@@ -475,33 +392,41 @@ end
         return Expr(:block, checks..., body)
     end
     # A mutable emitter with an unset field: `const` fields can only be given to `new`, so build
-    # with the fields up to the last `const` one and set each later field `e` has. With an unset
-    # field among those `new` needs, deep-copy and set the moved fields instead (a moved `const`
-    # field then cannot be moved).
-    L = something(findlast(j -> isconst(E, j), 1:n), 0)
-    sets = map(L+1:n) do j
-        set = :(setfield!(c, $j, $(args[j])))
-        j in objects ? :(isdefined(e, $j) ? $set : $(unset_move(j))) : set
+    # with the fields before the first unset one and set each later field `e` has, when every
+    # `const` field from there on is an unset object field; otherwise deep-copy and set the moved
+    # fields (a moved `const` field then cannot be moved).
+    refuse, moved = Expr[], Expr[]
+    for j in 1:n
+        d = move(names[j])
+        d === nothing && continue
+        isconst(E, j) ?
+            push!(refuse, :(iszero($d) || throw(ArgumentError(string($E, ": cannot move ",
+                $(string(names[j])), ", a const field, in an emitter with an unset field ",
+                "before a set const one"))))) :
+            push!(moved, :(iszero($d) ||
+                ($(j in objects ? :(isdefined(e, $j) || $(unset_move(j))) : nothing);
+                 setfield!(c, $j, $(args[j])))))
     end
-    build = Expr(:block, :(c = $(Expr(:new, E, args[1:L]...))), sets..., :c)
-    head = [j for j in objects if j <= L]
-    if !isempty(head)
-        refuse, moved = Expr[], Expr[]
-        for j in 1:n
-            d = move(names[j])
-            d === nothing && continue
-            isconst(E, j) ?
-                push!(refuse, :(iszero($d) || throw(ArgumentError(string($E, ": cannot move ",
-                    $(string(names[j])), ", a const field, in an emitter with an unset field ",
-                    "before a const one"))))) :
-                push!(moved, :(iszero($d) ||
-                    (isdefined(e, $j) || $(unset_move(j)); setfield!(c, $j, $(args[j])))))
+    hole = Expr(:block, refuse..., :(c = deepcopy(e)), moved..., :c)
+    # `e` with object field `i` the first unset one
+    function first_unset(i)
+        consts = [j for j in i:n if isconst(E, j)]
+        all(j -> j in objects, consts) || return hole
+        sets = Any[]
+        for j in i:n
+            isconst(E, j) && (unset_move(j) === nothing || push!(sets, unset_move(j)); continue)
+            set = :(setfield!(c, $j, $(args[j])))
+            push!(sets, j in objects ? :(isdefined(e, $j) ? $set : $(unset_move(j))) : set)
         end
-        hole = Expr(:block, refuse..., :(c = deepcopy(e)), moved..., :c)
-        build = :($(foldl((a, b) -> :($a && $b), (:(isdefined(e, $j)) for j in head))) ? $build : $hole)
+        build = Expr(:block, :(c = $(Expr(:new, E, args[1:i-1]...))), sets..., :c)
+        isempty(consts) && return build
+        any_set = foldl((a, b) -> :($a || $b), (:(isdefined(e, $j)) for j in consts))
+        return :($any_set ? $hole : $build)
     end
-    alldefined = foldl((a, b) -> :($a && $b), (:(isdefined(e, $j)) for j in objects))
-    return Expr(:block, checks..., :($alldefined ? $body : $build))
+    for i in reverse(objects)
+        body = :(isdefined(e, $i) ? $body : $(first_unset(i)))
+    end
+    return Expr(:block, checks..., body)
 end
 
 # Two cameras are the same when they have the same type and the same value in every field: pixel

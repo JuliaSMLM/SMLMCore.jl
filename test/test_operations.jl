@@ -732,11 +732,11 @@ Base.propertynames(::StoredFrameImmutable) = (:store, :dataset, :frame)
     m = merge_smld(fs(1), fs(1); adjust_frames = true, adjust_datasets = true)
     @test [(e.frame, e.dataset) for e in m.emitters] == [(1, 1), (2, 2)]
 
-    # An immutable emitter with its own setter is copied and set through it; the input is unchanged
+    # An immutable emitter must hold its frame as a field: one that keeps it elsewhere is
+    # refused, as in 0.1.0, and the input is unchanged
     im(f) = BasicSMLD([StoredFrameImmutable([f], 1)], cam, 5, 1, Dict{String,Any}())
     a, b = im(1), im(2)
-    m = merge_smld(a, b; adjust_frames = true)
-    @test [e.frame for e in m.emitters] == [1, 7]
+    @test_throws ArgumentError merge_smld(a, b; adjust_frames = true)
     @test b.emitters[1].frame == 2
 end
 
@@ -790,10 +790,13 @@ end
     @test_throws InexactError merge_smld(sm([FloatFrameEmitter(2f0^24, 1)], 2^24),
                                          sm([FloatFrameEmitter(1f0, 1)], 1); adjust_frames = true)
 
-    # Both numbers are computed before a setter that changes the other runs
-    m = merge_smld(sm([AcquisitionEmitter(1, 1)], 10, 1), sm([AcquisitionEmitter(1, 2)], 10, 2);
-                   adjust_frames = true, adjust_datasets = true)
-    @test (m.emitters[2].frame, m.emitters[2].dataset) == (11, 3)
+    # A setter that changes the other number is outside the interface: the copy is moved through
+    # the setters as 0.1.0 moved it (the frame set first, then the dataset read and set), and the
+    # input is unchanged
+    b = sm([AcquisitionEmitter(1, 2)], 10, 2)
+    m = merge_smld(sm([AcquisitionEmitter(1, 1)], 10, 1), b; adjust_frames = true, adjust_datasets = true)
+    @test (m.emitters[2].frame, m.emitters[2].dataset) == (11, 4)
+    @test (b.emitters[1].frame, b.emitters[1].dataset) == (1, 2)
 
     # A cache left unset stays unset, and the shared model is not copied
     model = zeros(10^6)
@@ -831,8 +834,8 @@ end
 end
 
 # An immutable emitter storing frames from 0 behind a getter from 1; a mutable one whose frame
-# field may be unset behind a getter; a Float32 field behind a Float64 getter; a setter that
-# moves the frame with the dataset; float counts; const fields; a setter that stores as given
+# field may be unset behind a getter; a setter that moves the frame with the dataset; float
+# counts; const fields; a setter that stores as given
 struct ZeroBasedFrameEmitter <: SMLMCore.AbstractEmitter
     frame::Int
     dataset::Int
@@ -847,12 +850,6 @@ mutable struct UnsetFrameEmitter <: SMLMCore.AbstractEmitter
 end
 Base.getproperty(e::UnsetFrameEmitter, s::Symbol) =
     s === :frame && !isdefined(e, :frame) ? getfield(e, :source_frame) : getfield(e, s)
-mutable struct WideGetterEmitter <: SMLMCore.AbstractEmitter
-    frame::Float32
-    dataset::Int
-end
-Base.getproperty(e::WideGetterEmitter, s::Symbol) =
-    s === :frame ? Float64(getfield(e, :frame)) : getfield(e, s)
 mutable struct DatasetCoupledEmitter <: SMLMCore.AbstractEmitter
     frame::Int
     dataset::Int            # ten frames per dataset, kept in step by the setter
@@ -886,7 +883,7 @@ mutable struct NarrowSetterEmitter <: SMLMCore.AbstractEmitter
 end
 Base.setproperty!(e::NarrowSetterEmitter, s::Symbol, v) = setfield!(e, s, v)
 
-@testset "merge_smld renumbers as 0.1.0 read the numbers, and never inconsistently" begin
+@testset "merge_smld renumbers as 0.1.0 read the numbers" begin
     cam = IdealCamera(64, 64, 0.1)
     sm(v, nf, nd = 1) = BasicSMLD(v, cam, nf, nd, Dict{String,Any}())
 
@@ -899,19 +896,17 @@ Base.setproperty!(e::NarrowSetterEmitter, s::Symbol, v) = setfield!(e, s, v)
     m = merge_smld(sm([UnsetFrameEmitter(1, 1)], 10), sm([UnsetFrameEmitter(7, 1)], 10); adjust_frames = true)
     @test m.emitters[2].frame == 17
 
-    # A float field must hold the moved number exactly, whatever the getter's type
-    @test_throws InexactError merge_smld(sm([WideGetterEmitter(1f0, 1)], 2^24),
-                                         sm([WideGetterEmitter(1f0, 1)], 1); adjust_frames = true)
+    # A float field must hold the moved number exactly
     m = merge_smld(sm([FloatFrameEmitter(1f0, 1)], 2^24 + 1), sm([FloatFrameEmitter(1f0, 1)], 1);
                    adjust_frames = true)
     @test m.emitters[2].frame === Float32(2^24 + 2)               # exact, though 2^24 + 1 is not
 
-    # A setter that changes the other number is refused, not left inconsistent
-    @test_throws ArgumentError merge_smld(sm([AcquisitionEmitter(1, 1)], 10, 1),
-                                          sm([AcquisitionEmitter(1, 1)], 10, 1); adjust_frames = true)
-    @test_throws ArgumentError merge_smld(sm([DatasetCoupledEmitter(1, 1)], 10, 1),
-                                          sm([DatasetCoupledEmitter(1, 1)], 10, 1);
-                                          adjust_frames = true, adjust_datasets = true)
+    # A setter that changes the other number changes only the copy
+    for E in (AcquisitionEmitter, DatasetCoupledEmitter)
+        a = sm([E(1, 1)], 10, 1)
+        merge_smld(a, a; adjust_frames = true, adjust_datasets = true)
+        @test (a.emitters[1].frame, a.emitters[1].dataset) == (1, 1)
+    end
 
     # Float counts move whole numbers exactly, and a total the counts' type cannot hold throws
     fe(f) = Emitter2DFit{Float64}(1.0, 1.0, 1000.0, 10.0, 0.01, 0.01, 50.0, 2.0; frame = f)
@@ -930,10 +925,10 @@ Base.setproperty!(e::NarrowSetterEmitter, s::Symbol, v) = setfield!(e, s, v)
                    adjust_frames = true)
     @test m.emitters[2].frame == 12 && m.emitters[2].model === model
 
-    # A setter that stores as given gets the number in the property's own type
-    m = merge_smld(sm([NarrowSetterEmitter(1, 1)], 10), sm([NarrowSetterEmitter(1, 1)], 10);
-                   adjust_frames = true, adjust_datasets = true)
-    @test m.emitters[2].frame === Int32(11) && m.emitters[2].dataset === Int32(2)
+    # A setter that stores without converting is given 0.1.0's sum, and its error is the result,
+    # as in 0.1.0
+    @test_throws TypeError merge_smld(sm([NarrowSetterEmitter(1, 1)], 10), sm([NarrowSetterEmitter(1, 1)], 10);
+                                      adjust_frames = true, adjust_datasets = true)
 end
 
 # A const model, an unset cache and a measurement after it; an unset frame behind a getter next
@@ -1017,18 +1012,21 @@ Base.setproperty!(e::ClampedFrameEmitter, s::Symbol, v) =
     m = merge_smld(rc(1, Float32(2^24)), rc(1, 1//1); adjust_frames = true)
     @test m.n_frames == 2^24 + 1 && m.emitters[2].frame == 2^24 + 1
 
-    # A setter that changes the other number is refused, also through an unlisted getter, and
-    # also when only datasets move
-    @test_throws ArgumentError merge_smld(sm([HiddenDatasetEmitter(1, 1)], 10),
-                                          sm([HiddenDatasetEmitter(1, 1)], 10); adjust_frames = true)
-    @test_throws ArgumentError merge_smld(sm([DatasetCoupledEmitter(1, 1)], 10, 1),
-                                          sm([DatasetCoupledEmitter(1, 1)], 10, 1); adjust_datasets = true)
+    # A setter that changes the other number changes only the copy, also through an unlisted
+    # getter, and also when only datasets move
+    a = sm([HiddenDatasetEmitter(1, 1)], 10)
+    merge_smld(a, a; adjust_frames = true)
+    @test (a.emitters[1].frame, a.emitters[1].dataset) == (1, 1)
+    a = sm([DatasetCoupledEmitter(1, 1)], 10, 1)
+    merge_smld(a, a; adjust_datasets = true)
+    @test (a.emitters[1].frame, a.emitters[1].dataset) == (1, 1)
     # an unset number the merge does not move is fine, as in 0.1.0
     m = merge_smld(sm([UnsetDatasetSetter(1)], 2), sm([UnsetDatasetSetter(1)], 2); adjust_frames = true)
     @test m.emitters[2].frame == 3
-    # a setter that stores another value than the one given (a clamp) is refused
-    @test_throws ArgumentError merge_smld(sm([ClampedFrameEmitter(1, 1)], 10),
-                                          sm([ClampedFrameEmitter(7, 1)], 10); adjust_frames = true)
+    # a setter that stores another value than the one given (a clamp) clamps only the copy
+    b = sm([ClampedFrameEmitter(7, 1)], 10)
+    m = merge_smld(sm([ClampedFrameEmitter(1, 1)], 10), b; adjust_frames = true)
+    @test m.emitters[2].frame == 15 && b.emitters[1].frame == 7
     m = merge_smld(sm([ClampedFrameEmitter(1, 1)], 10), sm([ClampedFrameEmitter(4, 1)], 10); adjust_frames = true)
     @test m.emitters[2].frame == 14
 
@@ -1044,7 +1042,7 @@ end
 
 # Round five: a frame read through the dataset; a setter only for Int; a frame setter that sets
 # the dataset beside a dataset setter that keeps the larger; getters that write; a const frame
-# beside an unset cache; a getter of another float type; a frame read through a table
+# beside an unset cache; a float frame; a frame read through a table
 mutable struct DefaultFrameEmitter <: SMLMCore.AbstractEmitter
     dataset::Int
     frame::Int            # 0: the dataset's first frame
@@ -1092,12 +1090,6 @@ mutable struct ConstFrameCacheEmitter <: SMLMCore.AbstractEmitter
     cache::Vector{Float64}
     ConstFrameCacheEmitter(f, d, m) = new(f, d, m)
 end
-mutable struct ImportedFrameEmitter <: SMLMCore.AbstractEmitter
-    frame::Float64        # 0: not set by the importer, read as frame 1
-    dataset::Int
-end
-Base.getproperty(e::ImportedFrameEmitter, s::Symbol) =
-    s === :frame && getfield(e, :frame) == 0 ? 1f0 : getfield(e, s)
 mutable struct Float64FrameEmitter <: SMLMCore.AbstractEmitter
     frame::Float64
     dataset::Int
@@ -1111,11 +1103,11 @@ Base.getproperty(e::TableFrameEmitter, s::Symbol) =
 Base.setproperty!(e::TableFrameEmitter, s::Symbol, v) =
     setfield!(e, s === :frame ? :index : s, convert(Int, v))
 
-@testset "merge_smld reads both numbers first, and isolates every getter and setter" begin
+@testset "merge_smld isolates every getter and setter" begin
     cam = IdealCamera(64, 64, 0.1)
     sm(v, nf, nd = 1) = BasicSMLD(v, cam, nf, nd, Dict{String,Any}())
 
-    # Both numbers are read before either is set, whatever the field order
+    # A frame read through the dataset moves from its public value, as in 0.1.0
     m = merge_smld(sm([DefaultFrameEmitter(1, 1)], 10), sm([DefaultFrameEmitter(1, 0)], 2);
                    adjust_frames = true, adjust_datasets = true)
     @test (m.emitters[2].frame, m.emitters[2].dataset, m.n_frames) == (12, 2, 12)
@@ -1125,9 +1117,10 @@ Base.setproperty!(e::TableFrameEmitter, s::Symbol, v) =
                    adjust_frames = true)
     @test (m.emitters[2].frame, m.emitters[2].time_ms) == (11, 110)
 
-    # A dataset the merge did not set is refused, even when its own setter kept it
-    @test_throws ArgumentError merge_smld(sm([BlockDatasetEmitter(1, 1)], 10_000), sm([BlockDatasetEmitter(1, 1)], 10);
-                                          adjust_frames = true, adjust_datasets = true)
+    # A frame setter that sets the dataset sets only the copy's
+    b = sm([BlockDatasetEmitter(1, 1)], 10)
+    merge_smld(sm([BlockDatasetEmitter(1, 1)], 10_000), b; adjust_frames = true, adjust_datasets = true)
+    @test (b.emitters[1].frame, b.emitters[1].dataset) == (1, 1)
 
     # A getter that writes writes only into the copy
     src = LookedUpEmitter(7, 1, false)
@@ -1145,19 +1138,17 @@ Base.setproperty!(e::TableFrameEmitter, s::Symbol, v) =
     m = merge_smld(sm([ConstFrameCacheEmitter(1, 1, model)], 10), sm([src], 10); adjust_datasets = true)
     @test m.emitters[2].dataset == 2 && m.emitters[2].model === model
 
-    # The exact sum is checked against the field that stores it, at any BigFloat precision
-    m = merge_smld(sm([ImportedFrameEmitter(1.0, 1)], 2^24), sm([ImportedFrameEmitter(0.0, 1)], 1);
-                   adjust_frames = true)
-    @test m.emitters[2].frame === 16_777_217.0
+    # The moved number is exact at any BigFloat precision
     m = setprecision(BigFloat, 24) do
         merge_smld(sm([Float64FrameEmitter(1.0, 1)], 2^24), sm([Float64FrameEmitter(1.0, 1)], 1);
                    adjust_frames = true)
     end
     @test m.emitters[2].frame === 16_777_217.0
 
-    # A moved number that cannot be read back is an error, not a result
-    @test_throws BoundsError merge_smld(sm([TableFrameEmitter(1, 1)], 10), sm([TableFrameEmitter(7, 1)], 10);
-                                        adjust_frames = true)
+    # A frame read through a table moves through the type's own setter, only in the copy
+    b = sm([TableFrameEmitter(7, 1)], 10)
+    m = merge_smld(sm([TableFrameEmitter(1, 1)], 10), b; adjust_frames = true)
+    @test getfield(m.emitters[2], :index) == 17 && getfield(b.emitters[1], :index) == 7
 end
 
 mutable struct ConstHoleThenModel <: SMLMCore.AbstractEmitter
@@ -1192,8 +1183,8 @@ end
 
 # Round six: an immutable type whose getter maps the stored frame; a setter that forwards to a
 # helper typed by value, also when defined in Base; a getter that refreshes the frame when the
-# dataset is read; frame fields of union and abstract types; a dataset that becomes unreadable;
-# a const frame before an unset cache and a set measurement
+# dataset is read; frame fields of union and abstract types; a const frame before an unset cache
+# and a set measurement
 struct SentinelImmutable <: SMLMCore.AbstractEmitter
     frame::Int            # 0: frame 1
     dataset::Int
@@ -1241,11 +1232,6 @@ mutable struct RealFrameEmitter <: SMLMCore.AbstractEmitter
     frame::Real
     dataset::Int
 end
-mutable struct LookedUpDatasetEmitter <: SMLMCore.AbstractEmitter
-    frame::Int
-end
-Base.getproperty(e::LookedUpDatasetEmitter, s::Symbol) =
-    s === :dataset ? Union{Nothing,Int}[nothing][getfield(e, :frame)] : getfield(e, s)
 mutable struct ConstFrameHoleMeasurement <: SMLMCore.AbstractEmitter
     const frame::Int
     dataset::Int
@@ -1253,18 +1239,31 @@ mutable struct ConstFrameHoleMeasurement <: SMLMCore.AbstractEmitter
     photons::Float64
     ConstFrameHoleMeasurement(f, d, p) = (e = new(f, d); setfield!(e, :photons, p); e)
 end
+struct ImportedRow{F} <: SMLMCore.AbstractEmitter
+    frame::F
+    dataset::Int
+end
+mutable struct ConstTrailingCache <: SMLMCore.AbstractEmitter
+    const frame::Int
+    dataset::Int
+    model::Vector{Float64}
+    const cache::Vector{Float64}
+    ConstTrailingCache(f, d, m) = new(f, d, m)
+end
+mutable struct NullableFloatFrame <: SMLMCore.AbstractEmitter
+    frame::Union{Missing,Float32}
+    dataset::Int
+end
 
-@testset "merge_smld checks public numbers, calls setters as 0.1.0 did, keeps field types" begin
+@testset "merge_smld calls setters as 0.1.0 did and keeps field types" begin
     cam = IdealCamera(64, 64, 0.1)
     sm(v, nf, nd = 1) = BasicSMLD(v, cam, nf, nd, Dict{String,Any}())
 
-    # A getter that maps the stored frame is refused rather than giving the wrong public frame
-    @test_throws ArgumentError merge_smld(sm([SentinelImmutable(1, 1)], 10), sm([SentinelImmutable(0, 1)], 10);
-                                          adjust_frames = true)
+    # An immutable type moves its stored field whatever its getter reads, as 0.1.0 did
+    m = merge_smld(sm([SentinelImmutable(1, 1)], 10), sm([SentinelImmutable(0, 1)], 10); adjust_frames = true)
+    @test getfield(m.emitters[2], :frame) == 10
     m = merge_smld(sm([ZeroBasedEmitter(0, 1)], 10), sm([ZeroBasedEmitter(0, 1)], 10); adjust_frames = true)
     @test m.emitters[2].frame == 11
-    @test_throws ArgumentError merge_smld(sm([ZeroBasedEmitter(0, 1)], 65_535), sm([ZeroBasedEmitter(0, 1)], 1);
-                                          adjust_frames = true)
 
     # The setter is given 0.1.0's sum, so a helper typed by value runs as before
     for E in (ForwardingSetterEmitter, BaseSetterEmitter)
@@ -1272,9 +1271,10 @@ end
         @test (m.emitters[2].frame, m.emitters[2].time_ms) == (11, 110)
     end
 
-    # A getter that resets the frame when the dataset is read is caught on the second read
-    @test_throws ArgumentError merge_smld(sm([RowCacheEmitter(1, 1, 1)], 10), sm([RowCacheEmitter(1, 1, 1)], 10);
-                                          adjust_frames = true)
+    # A getter that resets the frame when the dataset is read resets only the copy's
+    b = sm([RowCacheEmitter(1, 1, 1)], 10, 2)
+    merge_smld(sm([RowCacheEmitter(1, 1, 1)], 10, 2), b; adjust_frames = true, adjust_datasets = true)
+    @test (getfield(b.emitters[1], :frame), getfield(b.emitters[1], :dataset)) == (1, 1)
 
     # A frame field of a union or abstract type keeps the sum's own type, as in 0.1.0
     m = merge_smld(sm([MissingFrameEmitter(1, 1)], 10), sm([MissingFrameEmitter(1, 1), MissingFrameEmitter(missing, 1)], 10);
@@ -1285,14 +1285,33 @@ end
     m = merge_smld(sm([RealFrameEmitter(1, 1)], 10), sm([RealFrameEmitter(1f0, 1)], 10); adjust_frames = true)
     @test m.emitters[2].frame === 11f0
 
-    # A number that could be read before the move and cannot after it is refused
-    @test_throws ArgumentError merge_smld(sm([LookedUpDatasetEmitter(1)], 10), sm([LookedUpDatasetEmitter(1)], 10);
-                                          adjust_frames = true)
-
     # A const frame before an unset cache and a set measurement moves, keeping both
     m = merge_smld(sm([ConstFrameHoleMeasurement(1, 1, 1.0)], 10), sm([ConstFrameHoleMeasurement(1, 1, 4321.0)], 10);
                    adjust_frames = true)
     @test (m.emitters[2].frame, m.emitters[2].photons) == (11, 4321.0) && !isdefined(m.emitters[2], :cache)
+    # and a const frame before a set model and an unset trailing const cache
+    model = [1.0]
+    m = merge_smld(sm([ConstTrailingCache(1, 1, model)], 10), sm([ConstTrailingCache(1, 1, model)], 10);
+                   adjust_frames = true)
+    @test m.emitters[2].frame == 11 && m.emitters[2].model === model && !isdefined(m.emitters[2], :cache)
+
+    # A frame field of type Missing stays missing, as in 0.1.0
+    m = merge_smld(sm([ImportedRow(missing, 1)], 10), sm([ImportedRow(missing, 1)], 10); adjust_frames = true)
+    @test m.emitters[2].frame === missing
+
+    # A union field holds the sum exactly or throws an InexactError that names the type it
+    # would round to
+    m = merge_smld(sm([NullableFloatFrame(1f0, 1)], 10), sm([NullableFloatFrame(1f0, 1), NullableFloatFrame(missing, 1)], 10);
+                   adjust_frames = true)
+    @test m.emitters[2].frame === 11f0 && m.emitters[3].frame === missing
+    big_s(nf) = AnyCountSMLD([NullableFloatFrame(1f0, 1)], cam, nf, 1, Dict{String,Any}())
+    err = try
+        merge_smld(big_s(big(2)^64), big_s(1); adjust_frames = true); nothing
+    catch ex
+        ex
+    end
+    @test err isa InexactError
+    @test occursin("Float32", sprint(showerror, err))     # a union type could not be printed
 
     # cat_smld finds the same exact count as merge_smld
     fe = Emitter2DFit{Float64}(1.0, 1.0, 1000.0, 10.0, 0.01, 0.01, 50.0, 2.0; frame = 16_777_217)
