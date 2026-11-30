@@ -749,6 +749,12 @@ mutable struct SentinelFrameEmitter <: SMLMCore.AbstractEmitter
 end
 Base.getproperty(e::SentinelFrameEmitter, s::Symbol) =
     s === :frame && getfield(e, :frame) == 0 ? getfield(e, :source_frame) : getfield(e, s)
+# A mutable type with its own getter and a float frame, which would hold an infinite moved frame
+mutable struct GetterFloatFrame <: SMLMCore.AbstractEmitter
+    frame::Float64
+    dataset::Int
+end
+Base.getproperty(e::GetterFloatFrame, s::Symbol) = getfield(e, s)
 mutable struct FloatFrameEmitter <: SMLMCore.AbstractEmitter
     frame::Float32
     dataset::Int
@@ -1175,6 +1181,17 @@ mutable struct MissingableFrame <: SMLMCore.AbstractEmitter
     frame::Union{Missing,Float64}
     dataset::Int
 end
+struct MissingCountSMLD{E} <: SMLMCore.AbstractSMLD
+    emitters::Vector{E}
+    camera::SMLMCore.AbstractCamera
+    n_frames::Union{Missing,Int}
+    n_datasets::Int
+    metadata::Dict{String,Any}
+end
+mutable struct UntypedFrame <: SMLMCore.AbstractEmitter
+    frame
+    dataset::Int
+end
 
 @testset "merge_smld keeps a set field after an unset one, and a NaN count in any order" begin
     cam = IdealCamera(64, 64, 0.1)
@@ -1203,9 +1220,45 @@ end
         @test_throws InexactError merge_smld(ff(nf), ff(1.0); adjust_frames = true)
         @test_throws InexactError merge_smld(fm(nf), fm(1.0); adjust_frames = true)
     end
+    # a Rational infinity as a count moves no number either
+    rq(nf) = RealCountSMLD([MissingableFrame(missing, 1)], cam, nf, 1, Dict{String,Any}())
+    @test_throws InexactError merge_smld(rq(1//0), rq(1); adjust_frames = true)
+    # an unknown length (`missing` count) gives `missing`, as in 0.1.0, in any order
+    mc(nf) = MissingCountSMLD(Emitter2DFit{Float64}[], cam, nf, 1, Dict{String,Any}())
+    for (a, b) in ((missing, 3), (3, missing), (missing, missing))
+        @test cat_smld(mc(a), mc(b)).n_frames === missing && merge_smld(mc(a), mc(b)).n_frames === missing
+    end
+    # a BigFloat frame moved under a lower BigFloat precision is exact or refused, never rounded
+    f = setprecision(() -> BigFloat(100_000) + BigFloat(1) / 512, BigFloat, 256)
+    uf(fr, nf) = RealCountSMLD([UntypedFrame(fr, 1)], cam, nf, 1, Dict{String,Any}())
+    @test_throws InexactError setprecision(BigFloat, 24) do
+        merge_smld(uf(1.0, 1), uf(f, 1); adjust_frames = true)
+    end
+    # an exact sum of fractions in a Float64 field at a low BigFloat precision
+    f64(fr, nf) = RealCountSMLD([Float64FrameEmitter(fr, 1)], cam, nf, 1, Dict{String,Any}())
+    m = setprecision(BigFloat, 24) do
+        merge_smld(f64(1.0, Rational{BigInt}(0.1) - 1//32), f64(1/32, 1); adjust_frames = true)
+    end
+    @test m.emitters[2].frame === 0.1
+    # at 8 bits of BigFloat too: a Float64 frame of 0.1 after a count of 0.1 is 0.2, and a
+    # Float16 frame of 0.5 after a count of 2049//2 is 1025, the exact sums
+    m = setprecision(BigFloat, 8) do
+        merge_smld(f64(1.0, 0.1), f64(0.1, 0.1); adjust_frames = true)
+    end
+    @test m.emitters[2].frame === 0.2
+    h16(fr, nf) = RealCountSMLD([NullableFloatFrame16(fr)], cam, nf, 1, Dict{String,Any}())
+    m = setprecision(BigFloat, 8) do
+        merge_smld(h16(1, 2049//2), h16(0.5, 1); adjust_frames = true)
+    end
+    @test m.emitters[2].frame === Float16(1025)
     # and on the path through a type's own property methods
     fs(nf) = NaNCountSMLD([SentinelFrameEmitter(1, 0, 1)], cam, nf, 1.0, Dict{String,Any}())
     @test_throws InexactError merge_smld(fs(Inf), fs(1.0); adjust_frames = true)
+    # there a float frame would take an infinite or NaN value; the offset check refuses it first
+    fg(nf) = NaNCountSMLD([GetterFloatFrame(1.0, 1)], cam, nf, 1.0, Dict{String,Any}())
+    for nf in (Inf, NaN)
+        @test_throws InexactError merge_smld(fg(nf), fg(1.0); adjust_frames = true)
+    end
     # an exact fractional move does not depend on BigFloat's precision
     m = setprecision(BigFloat, 24) do
         merge_smld(ff(100_000.0), NaNCountSMLD([Float64FrameEmitter(1 + 1/512, 1)], cam, 1.0, 1.0, Dict{String,Any}());

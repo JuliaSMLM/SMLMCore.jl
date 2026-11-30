@@ -257,6 +257,8 @@ _whole(x) = x
 # Float32 can round an Int); a NaN count gives NaN, as `maximum` does, in any order, and of
 # -0.0 and 0.0 the result is 0.0, as with `maximum`.
 _count_max(counts) = reduce(counts) do a, b
+    # a `missing` count (an unknown length) gives `missing`, as `maximum` does
+    (a === missing || b === missing) && return missing
     (b > a || b != b || (b == a && signbit(a) && !signbit(b))) && a == a ? b : a
 end
 
@@ -297,26 +299,16 @@ function _sum_as(::Type{T}, old::Real, d::Real) where {T}
     else
         _exact_sum(old, d)
     end
-    # The sum in `T`, taken two ways, the first exact sum kept: from the exact value (which a
-    # Float16 sum of 0.5 and 2049//2 needs), and as `T`'s own sum of the two (which does not
-    # depend on `BigFloat`'s precision, as converting a `Rational{BigInt}` does)
-    from_exact = () -> q isa Rational ? _rational_in(T, q) : convert(T, q)
-    for f in (from_exact, () -> convert(T, old) + convert(T, d))
-        r = try
-            f()
-        catch err
-            err isa InterruptException && rethrow()
-            nothing
-        end
-        r isa T && _exact(r, q) && return r
+    # The exact sum in `T`: a fraction in a machine float rounded once from integers alone, so no
+    # BigFloat precision is involved; then it must equal the exact sum
+    r = try
+        q isa Rational && T <: Union{Float16,Float32,Float64} ? _nearest_float(T, q) : convert(T, q)
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
     end
-    return nothing
+    return r isa T && _exact(r, q) ? r : nothing
 end
-# A Rational in `T`, for a machine float without `BigFloat` when its parts fit a Float64.
-_rational_in(::Type{T}, q::Rational) where {T} =
-    T <: Union{Float16,Float32,Float64} && abs(numerator(q)) <= maxintfloat(Float64) &&
-    denominator(q) <= maxintfloat(Float64) ? T(Float64(numerator(q)) / Float64(denominator(q))) :
-    convert(T, q)
 _sum_as(::Type, old, d) = nothing
 
 # A whole number that an Int holds, as an Int (so a float frame moves without BigInt), or nothing.
@@ -326,9 +318,16 @@ _int_or_nothing(x) = nothing
 
 # The exact value of `old + d`, and whether `r` is that value.
 _exact_sum(old, d) = isinteger(old) && isinteger(d) ? BigInt(old) + BigInt(d) :
-                     Rational{BigInt}(old) + Rational{BigInt}(d)
+                     _exact_rational(old) + _exact_rational(d)
 _exact(r, q::Integer) = isfinite(r) && isinteger(r) && r == q
-_exact(r, q::Rational) = isfinite(r) && Rational{BigInt}(r) == q
+_exact(r, q::Rational) = isfinite(r) && _exact_rational(r) == q
+# A finite number as the exact Rational it is; a BigFloat from its own bits (converting one
+# rounds it to BigFloat's current precision).
+_exact_rational(x) = Rational{BigInt}(x)
+function _exact_rational(x::BigFloat)
+    m, e, den = Base.decompose(x)
+    return e >= 0 ? Rational{BigInt}(m * big(2)^e, den) : Rational{BigInt}(m, den * big(2)^-e)
+end
 
 # `old + d` as 0.1.0 computed it, in its promoted type, but exact: a sum that type cannot hold
 # throws instead of wrapping or rounding. A number that is not real (`missing`) is summed as is.
@@ -364,7 +363,7 @@ end
 # An offset from a count that is not finite (NaN, Inf) moves no number, `missing` included: it
 # throws, naming the offset's type (a count sum keeps such a count, as floats do).
 _check_offset(old, d) =
-    d isa AbstractFloat && !isfinite(d) && throw(InexactError(:merge_smld, typeof(d), (old, d)))
+    d isa Real && !isfinite(d) && throw(InexactError(:merge_smld, typeof(d), (old, d)))
 
 # A mutable emitter whose type has its own `getproperty` or `setproperty!`: a deep copy, so
 # nothing they write can reach `e`, moved through them as 0.1.0 moved it (`c.frame += offset`,
