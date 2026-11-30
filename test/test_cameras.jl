@@ -547,6 +547,20 @@ end
         @test SCMOSCamera(2048, 1, 1, Float16(1)).pixel_edges_x == Float16.(0:2048)
         @test_throws InexactError SCMOSCamera(4096, 1, 1, Float16(1))
         @test_throws InexactError SCMOSCamera(1, 1, (2049, 1), Float16(1))
+        # whole numbers given as Rationals are held exactly too; a fraction is rounded, as before
+        @test_throws InexactError SCMOSCamera([2048//1, 2049//1], [0//1, 1//1]; readnoise = Float16(1))
+        @test_throws InexactError SCMOSCamera(1, 1, 2049//1, Float16(1))
+        @test SCMOSCamera(1, 1, 1//10, 1.0).pixel_edges_x == [0.0, 0.1]
+        # a generated grid whose edges a narrow type rounds together, or past its range, throws,
+        # in both cameras; the IdealCamera at 2048 pixels is exact
+        @test_throws InexactError SCMOSCamera(4096, 1, Float16(0.065), 1)
+        @test_throws InexactError SCMOSCamera(4096, 1, 16, Float16(1))
+        @test_throws InexactError IdealCamera(4096, 1, Float16(1))
+        @test IdealCamera(2048, 1, Float16(1)).pixel_edges_x == Float16.(0:2048)
+        # whole-number edges in any float type, BigFloat included, as in 0.1.0
+        @test SCMOSCamera(49, 1, big(1.0), big(1.0)).pixel_edges_x == big.(0:49)
+        # an integer map that refuses element reads is read once, in bulk
+        @test SCMOSCamera(2, 2, 0.1f0, NoScalarMatrix(fill(UInt16(100), 2, 2))).readnoise == fill(100f0, 2, 2)
         # a map of floats is copied once, never read element by element (a device array)
         m = NoScalarMatrix(fill(1.6f0, 2, 2))
         @test SCMOSCamera(2, 2, 0.1f0, m).readnoise == fill(1.6f0, 2, 2)

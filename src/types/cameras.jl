@@ -38,6 +38,25 @@ function compute_edges_1d(centers::AbstractUnitRange, pixel_size::T) where T<:Re
         edges[i + 1] = T <: Integer ? Base.checked_mul(T(i), pixel_size) : T(i) * pixel_size
     end
 
+    T <: AbstractFloat && _check_generated_edges(edges, pixel_size, :IdealCamera)
+    return edges
+end
+
+# Edges `0, p, ..., n·p` generated in a float type `T`: each must be finite and above the one
+# before (a narrow type can round two edges to one value, a pixel of zero width), and with a
+# whole-number `p` each must be the whole number `i·p` exactly; otherwise an `InexactError`
+# naming `f`, the constructor.
+function _check_generated_edges(edges::AbstractVector{T}, p, f::Symbol) where {T<:AbstractFloat}
+    n = length(edges) - 1
+    # with a whole-number `p`, `k·p` in Int when every product fits, else in BigInt
+    q = !isinteger(p) ? nothing : abs(p) <= typemax(Int) ÷ max(n, 1) ? Int(p) : BigInt(p)
+    prev = zero(T)
+    for (i, x) in enumerate(edges)
+        k = i - 1
+        ok = isfinite(x) && (q === nothing || x == k * q) && (k == 0 || p <= 0 || x > prev)
+        ok || throw(InexactError(f, T, q === nothing ? k * big(p) : k * q))
+        prev = x
+    end
     return edges
 end
 
@@ -87,7 +106,10 @@ the crop's corner for a crop); see [Pixels and coordinates](@ref).
 # Constructors
 - `IdealCamera(nx, ny, pixel_size)`: `nx` × `ny` pixels of `pixel_size` µm at the sample.
   `pixel_size` is a number (square pixels) or a tuple `(size_x, size_y)` of one type
-  (rectangular pixels); `T` is its type.
+  (rectangular pixels); `T` is its type. The edges `0, Δx, 2Δx, ...` are computed in `T`: whole
+  numbers that do not fit an integer `T` throw an `OverflowError`, and in a float `T` the edges
+  must be finite and apart, and exact for a whole-number pixel size, or an `InexactError` is
+  thrown (4096 pixels of 1 µm in `Float16`).
 - `IdealCamera(pixel_centers_x, pixel_centers_y, pixel_size)`: the same, with the whole
   sensor's pixels numbered by `AbstractUnitRange`s from 0 or from 1, so `0:511` and `1:512`
   give the same camera as `512`. A range that starts anywhere else throws an `ArgumentError`:
@@ -212,7 +234,9 @@ promoted type of the numbers given: the pixel size (or the edges), `readnoise`, 
 pixel size gives `100.0`); a mix of `Float32` and `Float64` gives `Float64`. Every value is
 converted to `T`, and a map that is already a `Matrix{T}` is stored as given, not copied. A map
 of the wrong size throws a `DimensionMismatch`; a whole number (an edge, the pixel size, an edge
-it gives, a calibration value) that `T` cannot hold exactly throws an `InexactError`.
+it gives, a calibration value; an integer or a whole Rational) that `T` cannot hold exactly
+throws an `InexactError`, as do edges generated from a pixel size that `T` cannot keep finite and
+apart (4096 pixels of 1 µm in `Float16`).
 
 # Example
 A 2048 × 2048 sensor of 6.5 µm pixels behind a 100× objective has pixels of 0.065 µm at the
@@ -264,19 +288,20 @@ _camera_eltype(::Nothing) = Union{}
 _number_type(T::Type) = T isa Union ? promote_type(Base.uniontypes(T)...) : T
 
 # Uniform edges `0, p, 2p, ..., n·p` in `T`: whole numbers exactly, with a check that each fits;
-# floats as a range, as in 0.1.0.
+# floats as a range, as in 0.1.0, checked as `_check_generated_edges` says.
 function _uniform_edges(::Type{T}, n::Integer, p) where {T}
     T <: Integer && return T[Base.checked_mul(convert(T, i), p) for i in 0:n]
-    edges = collect(T, range(zero(T), n * p, length = n + 1))
-    # a whole-number pitch gives whole-number edges, each held exactly in `T` or refused (a
-    # Float16 holds 2048, not 2049)
-    if isinteger(p)
-        q = BigInt(p)
-        for (i, x) in enumerate(edges)
-            x == (i - 1) * q || throw(InexactError(:SCMOSCamera, T, (i - 1) * q))
-        end
+    isfinite(n * p) || throw(InexactError(:SCMOSCamera, T, n * big(p)))
+    T <: AbstractFloat || return collect(T, range(zero(T), n * p, length = n + 1))
+    # a whole-number pitch: each edge from its whole number `i·p`, held exactly or refused (in any
+    # float type, BigFloat included); another pitch: a range, as in 0.1.0
+    edges = if isinteger(p)
+        q = abs(p) <= typemax(Int) ÷ max(n, 1) ? Int(p) : BigInt(p)
+        T[T(i * q) for i in 0:n]
+    else
+        collect(T, range(zero(T), n * p, length = n + 1))
     end
-    return edges
+    return _check_generated_edges(edges, p, :SCMOSCamera)
 end
 
 # A vector or map as a `Vector{T}` or `Matrix{T}`, its values in order whatever its indices
@@ -289,16 +314,22 @@ _as_matrix(::Type{T}, m::Matrix{T}) where {T} = m
 _as_matrix(::Type{T}, m::AbstractMatrix) where {T} =
     _check_whole(T, copyto!(Matrix{T}(undef, size(m)), m), m)
 function _check_whole(::Type{T}, out, src) where {T}
-    # an integer `T` already refused what it cannot hold, and a source with no whole numbers
-    # needs no check (nor a second read, which a device array may not allow element by element)
-    (T <: Integer || typeintersect(eltype(src), Integer) === Union{}) && return out
-    for (a, b) in zip(out, src isa Array ? src : collect(src))
-        b isa Integer && a != b && throw(InexactError(:SCMOSCamera, T, b))
+    # an integer `T` already refused what it cannot hold, and a source with no exact numbers
+    # needs no check
+    (T <: Integer || typeintersect(eltype(src), _Exact) === Union{}) && return out
+    # the source's values, read once in bulk (a device array may refuse element reads)
+    host = src isa Array ? src : copyto!(Array{eltype(src)}(undef, size(src)), src)
+    for (a, b) in zip(out, host)
+        _is_whole(b) && a != b && throw(InexactError(:SCMOSCamera, T, b))
     end
     return out
 end
-_exact_convert(::Type{T}, x::Integer) where {T} =
-    (r = convert(T, x); r == x || throw(InexactError(:SCMOSCamera, T, x)); r)
+# Whole numbers given exactly, an integer or a whole Rational (`2049//1`), which `T` must hold
+# as given; a fractional Rational is rounded into a float `T`, as any fraction is.
+const _Exact = Union{Integer,Rational}
+_is_whole(x) = x isa Integer || (x isa Rational && isinteger(x))
+_exact_convert(::Type{T}, x::_Exact) where {T} =
+    (r = convert(T, x); !_is_whole(x) || r == x || throw(InexactError(:SCMOSCamera, T, x)); r)
 _exact_convert(::Type{T}, x) where {T} = convert(T, x)
 
 # A calibration value converted to the camera's `T`; `default` when not given.
