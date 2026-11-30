@@ -254,8 +254,11 @@ _whole(x::Rational) = isinteger(x) ? BigInt(numerator(x)) : x
 _whole(x) = x
 
 # The largest count, compared exactly and kept as given (`maximum` would promote first, and a
-# Float32 can round an Int); a NaN count gives NaN, as `maximum` does, in any order.
-_count_max(counts) = reduce((a, b) -> (b > a || b != b) && a == a ? b : a, counts)
+# Float32 can round an Int); a NaN count gives NaN, as `maximum` does, in any order, and of
+# -0.0 and 0.0 the result is 0.0, as with `maximum`.
+_count_max(counts) = reduce(counts) do a, b
+    (b > a || b != b || (b == a && signbit(a) && !signbit(b))) && a == a ? b : a
+end
 
 # A sum of two counts in Int or the counts' wider type, checked so that it cannot wrap; whole
 # numbers held as floats or Rationals are summed as integers, and a sum of other numbers must be
@@ -294,14 +297,26 @@ function _sum_as(::Type{T}, old::Real, d::Real) where {T}
     else
         _exact_sum(old, d)
     end
-    r = try
-        convert(T, q)
-    catch err
-        err isa InterruptException && rethrow()
-        return nothing
+    # The sum in `T`, taken two ways, the first exact sum kept: from the exact value (which a
+    # Float16 sum of 0.5 and 2049//2 needs), and as `T`'s own sum of the two (which does not
+    # depend on `BigFloat`'s precision, as converting a `Rational{BigInt}` does)
+    from_exact = () -> q isa Rational ? _rational_in(T, q) : convert(T, q)
+    for f in (from_exact, () -> convert(T, old) + convert(T, d))
+        r = try
+            f()
+        catch err
+            err isa InterruptException && rethrow()
+            nothing
+        end
+        r isa T && _exact(r, q) && return r
     end
-    return r isa T && _exact(r, q) ? r : nothing
+    return nothing
 end
+# A Rational in `T`, for a machine float without `BigFloat` when its parts fit a Float64.
+_rational_in(::Type{T}, q::Rational) where {T} =
+    T <: Union{Float16,Float32,Float64} && abs(numerator(q)) <= maxintfloat(Float64) &&
+    denominator(q) <= maxintfloat(Float64) ? T(Float64(numerator(q)) / Float64(denominator(q))) :
+    convert(T, q)
 _sum_as(::Type, old, d) = nothing
 
 # A whole number that an Int holds, as an Int (so a float frame moves without BigInt), or nothing.
@@ -318,9 +333,9 @@ _exact(r, q::Rational) = isfinite(r) && Rational{BigInt}(r) == q
 # `old + d` as 0.1.0 computed it, in its promoted type, but exact: a sum that type cannot hold
 # throws instead of wrapping or rounding. A number that is not real (`missing`) is summed as is.
 function _moved_value(old, d)
+    _check_offset(old, d)
     (old isa Real && d isa Real) || return old + d
     T = promote_type(typeof(old), typeof(d))
-    _check_offset(T, old, d)
     r = _sum_as(T, old, d)
     r === nothing && throw(InexactError(:merge_smld, T, (old, d)))
     return r
@@ -332,6 +347,7 @@ end
 _moved_field(::Type{FT}, old::Integer, d::Integer) where {FT<:Integer} =
     convert(FT, Base.checked_add(promote(old, d)...))
 function _moved_field(::Type{FT}, old, d) where {FT}
+    _check_offset(old, d)
     (old isa Real && d isa Real) || return convert(FT, old + d)   # `missing` stays as it is
     if !isconcretetype(FT)
         v = _moved_value(old, d)
@@ -341,15 +357,14 @@ function _moved_field(::Type{FT}, old, d) where {FT}
         isequal(r, v) || r == v || throw(InexactError(:merge_smld, typeof(r), (old, d)))
         return r
     end
-    _check_offset(FT, old, d)
     r = _sum_as(FT, old, d)
     r === nothing && throw(InexactError(:merge_smld, FT, (old, d)))
     return r
 end
-# An offset from a count that is not finite (NaN, Inf) moves no number: it throws, whatever the
-# number (a count sum keeps such a count, as floats do).
-_check_offset(T, old, d) =
-    d isa AbstractFloat && !isfinite(d) && throw(InexactError(:merge_smld, T, (old, d)))
+# An offset from a count that is not finite (NaN, Inf) moves no number, `missing` included: it
+# throws, naming the offset's type (a count sum keeps such a count, as floats do).
+_check_offset(old, d) =
+    d isa AbstractFloat && !isfinite(d) && throw(InexactError(:merge_smld, typeof(d), (old, d)))
 
 # A mutable emitter whose type has its own `getproperty` or `setproperty!`: a deep copy, so
 # nothing they write can reach `e`, moved through them as 0.1.0 moved it (`c.frame += offset`,

@@ -1171,6 +1171,10 @@ mutable struct NullableFloatFrame16 <: SMLMCore.AbstractEmitter
     dataset::Int
     NullableFloatFrame16(f) = new(f, 1)
 end
+mutable struct MissingableFrame <: SMLMCore.AbstractEmitter
+    frame::Union{Missing,Float64}
+    dataset::Int
+end
 
 @testset "merge_smld keeps a set field after an unset one, and a NaN count in any order" begin
     cam = IdealCamera(64, 64, 0.1)
@@ -1192,11 +1196,24 @@ end
     for (a, b) in ((Inf, 10.0), (10.0, Inf))
         @test merge_smld(empty_nc(a), empty_nc(b); adjust_frames = true).n_frames == Inf
     end
-    # an offset from a count that is not finite moves no number: it throws
+    # an offset from a count that is not finite moves no number, `missing` included: it throws
     ff(nf) = NaNCountSMLD([Float64FrameEmitter(2.0, 1)], cam, nf, 1.0, Dict{String,Any}())
+    fm(nf) = NaNCountSMLD([MissingableFrame(missing, 1)], cam, nf, 1.0, Dict{String,Any}())
     for nf in (Inf, NaN)
         @test_throws InexactError merge_smld(ff(nf), ff(1.0); adjust_frames = true)
+        @test_throws InexactError merge_smld(fm(nf), fm(1.0); adjust_frames = true)
     end
+    # and on the path through a type's own property methods
+    fs(nf) = NaNCountSMLD([SentinelFrameEmitter(1, 0, 1)], cam, nf, 1.0, Dict{String,Any}())
+    @test_throws InexactError merge_smld(fs(Inf), fs(1.0); adjust_frames = true)
+    # an exact fractional move does not depend on BigFloat's precision
+    m = setprecision(BigFloat, 24) do
+        merge_smld(ff(100_000.0), NaNCountSMLD([Float64FrameEmitter(1 + 1/512, 1)], cam, 1.0, 1.0, Dict{String,Any}());
+                   adjust_frames = true)
+    end
+    @test m.emitters[2].frame === 100_001.001953125
+    # of -0.0 and 0.0 the largest count is 0.0, as with `maximum`
+    @test !signbit(merge_smld(nc(-0.0), nc(0.0)).n_frames) && !signbit(cat_smld(nc(-0.0), nc(0.0)).n_frames)
     # an infinite frame stays infinite though the offset overflows its type
     f16(f) = BasicSMLD([NullableFloatFrame16(f)], cam, 100_000, 1, Dict{String,Any}())
     @test merge_smld(f16(1), f16(-Inf16); adjust_frames = true).emitters[2].frame === -Inf16
