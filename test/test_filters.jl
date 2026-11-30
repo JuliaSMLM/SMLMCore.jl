@@ -827,6 +827,11 @@ end
     @test length(@filter(o3, !isempty(@filter(t2, z < 0).emitters))) == 1     # the outer's z
     @test length(@filter(o3, !isempty(@filter(t2, @isdefined(z)).emitters))) == 1
     @test length(@filter(t2, !isempty(@filter(t2, @isdefined(z)).emitters))) == 0
+    # whether the outer emitter has z needs no read of it, and a name the inner condition binds
+    # (a callback's argument) is its own
+    @test length(@filter(ou, length(@filter(t2, @isdefined(z))) == 1)) == 1
+    @test length(@filter(ou, length(@filter(t3, all(z -> z > 0, (1,)))) > 0)) == 1
+    @test length(@filter(ou, length(@filter(t3, (w = z; w > 0))) > 0)) == 1
     # three deep: the innermost reads the outermost's z through the middle condition
     @test length(@filter(o3, !isempty(@filter(t2, !isempty(@filter(t2, z < 0).emitters)).emitters))) == 1
 
@@ -1035,6 +1040,14 @@ end
     @test xs(@filter(s, let q; q = x; q > 1 end)) == [2.0]
 end
 
+# A macro that writes into the emitter, and a predicate macro configured by a keyword
+macro _filter_set_dataset()
+    return esc(:(e.dataset = 1))
+end
+macro _filter_above(name, kw)
+    return esc(:($name > $(kw.args[2])))
+end
+
 @testset "@filter refuses an assignment into the emitter, wherever it is written" begin
     cam = IdealCamera(64, 64, 0.1)
     ems = [Emitter2DFit{Float64}(x, 1.0, 1000.0, 10.0, 0.01, 0.01, 50.0, 2.0; dataset = d)
@@ -1054,6 +1067,32 @@ end
     # a two-sided where bound binds its parameter
     T = Float32
     @test length(@filter(s, e isa (Emitter2DFit{T} where {Float64 <: T <: AbstractFloat}))) == 2
+
+    # Destructuring into the emitter, and a write a macro produces, are refused too
+    for ex in (:(@filter(s, begin (e.dataset, t) = (1, 0); true end)),
+               :(@filter(s, begin @_filter_set_dataset; true end)),
+               :(@filter(s, begin e.v .= 0; true end)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
+    # A value that can be an assignment: after `&&` or `||`, or a branch of `if` or `?:`
+    for ex in (:(@filter(s, photons > 0 && (dataset = 1))), :(@filter(s, photons < 0 || (dataset = 1))),
+               :(@filter(s, if photons > 0; dataset = 1; else; false; end)),
+               :(@filter(s, photons > 0 ? (dataset = 1) : false)),
+               :(@filter(s, (photons > 0) & (dataset = 1))), :(@filter(s, (photons > 0) | (dataset = 1))),
+               :(@filter(s, (x > 0) & (x < 6) & (dataset = 1))), :(@filter(s, !(dataset = 1))),
+               :(@filter(s, let t = 1; dataset = t end)), :(@filter(s, begin e.v[1] = 0; true end)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
+    # an assignment that is an operand of a comparison, or a statement, is not a truth value
+    @test length(@filter(s, (r = hypot(x, y)) > 1.5 && r < 5)) == 1
+    @test length(@filter(s, begin ok = x > 1.5; ok && photons > 0 end)) == 1
+    @test [em.dataset for em in ems] == [1, 2]
+    # A private copy named `e` may be changed; the input is not
+    @test length(@filter(s, let e = deepcopy(e); e.photons -= 1; e.photons == 999 end)) == 2
+    @test length(@filter(s, begin e = deepcopy(e); e.photons -= 1; e.photons == 999 end)) == 2
+    @test all(em -> em.photons == 1000.0, ems)
+    # A macro's own arguments are its own: only the code it becomes is checked
+    @test length(@filter(s, @_filter_above x threshold=1.5)) == 1
 end
 
 # A caller that compares a property with its own vector through a broadcast call with a keyword
