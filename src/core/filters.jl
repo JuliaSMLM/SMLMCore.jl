@@ -34,13 +34,15 @@ never properties; keyword names, field names, types in `x::T` (read by Julia whe
 condition runs) and quoted code are not names. Other macros in the condition expand first. A
 free name inside a nested `@filter` is the inner emitter's property when it has one, and
 otherwise follows the outer condition (the outer emitter's property when it has one, read only
-then). The condition must give `true` or `false` (or `1` or `0`) for each emitter. A condition
-whose truth can be an assignment's value (`dataset = 1` for `==`: alone, last in a block, an
-operand of `&&`, `||`, `&`, `|` or `!`, or a branch of `if`) is refused with an `ArgumentError`
-when the macro expands, as is an assignment into the emitter written through `e` anywhere in it
-(`e.dataset = 1`, `e.v[1] = 0`, `e.photons += 1`, `(e.dataset, t) = (1, 0)`), which would change
-the input; where a construct binds `e` to another value (`let e = deepcopy(e)`), `e` is that
-value.
+then). The condition is the body of a function called once per emitter, so `return v` gives
+that emitter's answer. It must give `true` or `false` (or `1` or `0`) for each emitter. A
+condition whose truth can be an assignment's value (`dataset = 1` for `==`: alone, last in a
+block or `try`, returned, an operand of `&&`, `||`, `&`, `|` or `!`, or the test or a branch of
+`if`) is refused with an `ArgumentError` when the macro expands, as is an assignment written
+through the name `e` anywhere in it, plain, compound, typed or destructured (`e.dataset = 1`,
+`e.v[1] = 0`, `e.photons += 1`, `(e.dataset, t) = (1, 0)`), which would change the input. That
+holds even where the condition binds `e` to something else: a copy to be changed takes another
+name (`c = deepcopy(e); c.photons -= 1`).
 
 The caller's variables are read outside the function that tests each emitter, so that function
 captures none of them, except a type named in `x::T` or a `where` bound, which Julia reads as
@@ -94,9 +96,11 @@ macro filter(smld, condition)
     cond = macroexpand(__module__, cond; recursive = true)
     _filter_check_value(cond, false)
     # An assignment into the emitter would change the input data.
-    w = _filter_emitter_write(cond)
+    w = _filter_emitter_write(condition, true)
+    w === nothing && (w = _filter_emitter_write(cond, false))
     w === nothing || throw(ArgumentError(string("@filter: the condition assigns to the emitter, `",
-        w, "`, which would change the input (to compare, write `==`)")))
+        w, "`, which would change the input (to compare, write `==`; to change a copy, give it ",
+        "another name: `c = deepcopy(e)`)")))
     names, binders = Set{Symbol}(), Set{Symbol}()
     _filter_names!(names, binders, cond)
     # `e` is the emitter (so `e.name` reads it, as in 0.1.0), wherever the condition does not
@@ -131,30 +135,35 @@ macro filter(smld, condition)
 end
 
 # Throws when an expression whose value is taken as the condition's truth is an assignment: the
-# condition itself, the last of a block, a `let` body, each operand of `&&`, `||`, `&`, `|`, `!`
-# or `xor` (`(photons > 0) & (dataset = 1)`), a branch of `if` or `?:`, and, before macros
-# expand (`pre`), the argument of `@inbounds`, whose expansion hides it. An assignment that is
-# an operand of a comparison, `(r = hypot(x, y)) > 2`, or a statement of a block is not one.
+# condition itself, the last of a block, a `let` body, the value of `return`, the last of a `try`
+# or `catch` body, each operand of `&&`, `||`, `&`, `|`, `!` or `xor` and their broadcast forms
+# (`(photons > 0) & (dataset = 1)`), the condition and branches of `if` and `?:`, and, before
+# macros expand (`pre`), the argument of `@inbounds`, `@views` or `@fastmath`, whose expansion
+# can hide it. An assignment that is an operand of a comparison, `(r = hypot(x, y)) > 2`, or a
+# statement of a block is not one.
 function _filter_check_value(ex, pre::Bool)
     ex isa Expr || return
     h, args = ex.head, ex.args
+    check(a) = _filter_check_value(a, pre)
     if h === :(=)
         throw(ArgumentError(string("@filter: the condition's value `", ex,
             "` is an assignment; write `==` to compare")))
     elseif h === :block
         i = findlast(a -> !(a isa LineNumberNode), args)
-        i === nothing || _filter_check_value(args[i], pre)
+        i === nothing || check(args[i])
     elseif h === :let
-        _filter_check_value(args[2], pre)
-    elseif h === :&& || h === :||
-        foreach(a -> _filter_check_value(a, pre), args)
-    elseif h === :call && !isempty(args) && args[1] in (:&, :|, :!, :xor, :⊻, :.&, :.|, :.!)
-        foreach(a -> _filter_check_value(a, pre), args[2:end])
-    elseif h === :if || h === :elseif
-        foreach(a -> _filter_check_value(a, pre), args[2:end])
-    elseif pre && h === :macrocall && length(args) == 3 &&
-           _macro_name(args[1]) === Symbol("@inbounds")
-        _filter_check_value(args[3], pre)
+        check(args[2])
+    elseif h === :return
+        isempty(args) || check(args[1])
+    elseif h === :try
+        check(args[1])
+        length(args) >= 3 && check(args[3])
+    elseif h in (:&&, :||, :.&&, :.||, :if, :elseif)
+        foreach(check, args)
+    elseif h === :call && !isempty(args) && args[1] in (:&, :|, :!, :xor, :⊻, :.&, :.|, :.!, :.⊻)
+        foreach(check, args[2:end])
+    elseif pre && h === :macrocall && _macro_name(args[1]) in _FILTER_WRAPPERS
+        check(args[end])
     end
     return
 end
@@ -162,48 +171,37 @@ _macro_name(m::Symbol) = m
 _macro_name(m::GlobalRef) = m.name
 _macro_name(m::Expr) = m.head === :. && m.args[end] isa QuoteNode ? m.args[end].value : nothing
 _macro_name(m) = nothing
+# Base macros whose value is their last argument's.
+const _FILTER_WRAPPERS = (Symbol("@inbounds"), Symbol("@views"), Symbol("@fastmath"))
 
-# The first assignment in the (expanded) condition whose target is in the emitter, `e.name`
-# or an element of it (`e.dataset = 1`, `e.v[1] = 0`, `e.photons += 1`, `(e.dataset, t) =
-# (1, 0)`, `e.v .= 0`), anywhere outside quoted code and outside constructs that give `e`
-# another meaning (`let e = deepcopy(e)`, `e -> ...`, the statements after `e = ...`); else
-# `nothing`. A nested @filter's emitter function is its own.
-function _filter_emitter_write(ex)
+# The first assignment in the condition written through the name `e`: to `e.name` or an
+# element of it, plain, compound, broadcast, typed or destructured (`e.dataset = 1`,
+# `e.v[1] = 0`, `e.photons += 1`, `e.v .= 0`, `e.dataset::Int = 1`, `(e.dataset, t) = (1, 0)`),
+# anywhere outside quoted code; else `nothing`. Which object `e` names at an assignment is not
+# decided by syntax, so a name `e` the condition binds itself (a copy, a function's argument) is
+# treated alike: a copy to be changed takes another name. It is run on the condition as written
+# (`raw`, inside macro calls too, since an expansion can hide the target: `@views e.v[1] += 1`)
+# and after macros expand (a target a macro writes); a nested @filter's emitter function, already
+# checked by its own expansion, is skipped.
+function _filter_emitter_write(ex, raw::Bool)
     ex isa Expr || return nothing
     h, args = ex.head, ex.args
     h in (:quote, :inert) && return nothing
-    _filter_is_smld_call(ex) && return _filter_emitter_write(args[2])
+    !raw && _filter_is_smld_call(ex) && return nothing
     if (h === :(=) || _is_op_assign(h)) && any(_filter_in_emitter, _filter_assigned(args[1]))
         return ex
     end
-    # the names a construct binds for its body: `let` and `for` specs, generator specs, the
-    # arguments of `->` and `function`
-    head_block = !isempty(args) && args[1] isa Expr && args[1].head === :block
-    specs = h === :let || h === :for ? (head_block ? args[1].args : Any[args[1]]) :
-            h === :generator ? args[2:end] : h === :-> || h === :function ? Any[args[1]] : nothing
-    if specs !== nothing &&
-       :e in union(_filter_targets(Expr(:block, specs...)), _filter_scope_names(ex))
-        # only the values given to the new names are outside it
-        h in (:let, :for, :generator) || return nothing
-        for s in specs
-            s isa Expr && s.head === :(=) || continue
-            w = _filter_emitter_write(s.args[2])
-            w === nothing || return w
-        end
-        return nothing
-    end
-    h === :try && args[2] === :e && (args = Any[args[1]; args[4:end]])
     for a in args
-        w = _filter_emitter_write(a)
+        w = _filter_emitter_write(a, raw)
         w === nothing || return w
-        # after `e = ...` in a block, `e` is that value
-        h === :block && a isa Expr && a.head === :(=) && a.args[1] === :e && return nothing
     end
     return nothing
 end
-# The places an assignment's left side writes: itself, or each element it destructures.
-_filter_assigned(t) = t isa Expr && t.head in (:tuple, :parameters) ?
-    reduce(vcat, (_filter_assigned(a) for a in t.args); init = Any[]) : Any[t]
+# The places an assignment's left side writes: itself, each element it destructures, through
+# a type annotation or a splat.
+_filter_assigned(t) = !(t isa Expr) ? Any[t] :
+    t.head === :tuple ? reduce(vcat, (_filter_assigned(a) for a in t.args); init = Any[]) :
+    t.head in (:(::), :...) && !isempty(t.args) ? _filter_assigned(t.args[1]) : Any[t]
 _filter_in_emitter(t) = t isa Expr && t.head in (:., :ref) && !isempty(t.args) &&
     (t.args[1] === :e || _filter_in_emitter(t.args[1]))
 # Whether `ex` is the call a nested @filter expands to, `_filter_smld(smld, emitter -> condition)`.

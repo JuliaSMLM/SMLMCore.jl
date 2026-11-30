@@ -827,6 +827,7 @@ end
     @test length(@filter(o3, !isempty(@filter(t2, z < 0).emitters))) == 1     # the outer's z
     @test length(@filter(o3, !isempty(@filter(t2, @isdefined(z)).emitters))) == 1
     @test length(@filter(t2, !isempty(@filter(t2, @isdefined(z)).emitters))) == 0
+    @test length(@filter(t2, !isempty(@filter(t2, @isdefined(frame)).emitters))) == 1  # caller's frame
     # whether the outer emitter has z needs no read of it, and a name the inner condition binds
     # (a callback's argument) is its own
     @test length(@filter(ou, length(@filter(t2, @isdefined(z))) == 1)) == 1
@@ -1086,11 +1087,37 @@ end
     # an assignment that is an operand of a comparison, or a statement, is not a truth value
     @test length(@filter(s, (r = hypot(x, y)) > 1.5 && r < 5)) == 1
     @test length(@filter(s, begin ok = x > 1.5; ok && photons > 0 end)) == 1
-    @test [em.dataset for em in ems] == [1, 2]
-    # A private copy named `e` may be changed; the input is not
-    @test length(@filter(s, let e = deepcopy(e); e.photons -= 1; e.photons == 999 end)) == 2
-    @test length(@filter(s, begin e = deepcopy(e); e.photons -= 1; e.photons == 999 end)) == 2
-    @test all(em -> em.photons == 1000.0, ems)
+    # more truth positions: returned, last of `try`, broadcast `&&`, the test of `?:`, inside
+    # `@views` and `@inbounds` together
+    for ex in (:(@filter(s, begin return dataset = 1 end)), :(@filter(s, photons > 0 .&& (dataset = 1))),
+               :(@filter(s, try; dataset = 1; catch; false; end)),
+               :(@filter(s, (photons = 1) ? dataset == 2 : false)), :(@filter(s, @views @inbounds dataset = 1)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
+    # more writes through `e`: under `@views`, typed, splatted, beside a helper with an argument
+    # named `e`
+    for ex in (:(@filter(s, begin @views e.v[1:2] .+= 1; true end)), :(@filter(s, begin @views e.v[1] += 1; true end)),
+               :(@filter(s, begin e.dataset::Int = 1; true end)), :(@filter(s, begin (e.dataset::Int, t) = (1, 2); true end)),
+               :(@filter(s, begin (e.v..., t) = [1, 2, 3]; true end)),
+               :(@filter(s, let ok(e) = e.photons > 0; e.dataset = 1; ok(e) end)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
+    # Whatever `e` names where the write is (a rebinding to itself, a lambda's argument, a copy),
+    # a write through `e` is refused; a copy to be changed takes another name
+    for ex in (:(@filter(s, let e = e; e.dataset = 1; true end)), :(@filter(s, begin e = e; e.dataset = 1; true end)),
+               :(@filter(s, begin map(e -> e.dataset = 1, (e,)); true end)),
+               :(@filter(s, let e = deepcopy(e); e.photons -= 1; e.photons == 999 end)),
+               :(@filter(s, begin fix(e) = (e.dataset = 1); fix(deepcopy(e)); true end)))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
+    @test length(@filter(s, begin c = deepcopy(e); c.photons -= 1; c.photons == 999 end)) == 2
+    @test [em.dataset for em in ems] == [1, 2] && all(em -> em.photons == 1000.0, ems)
+    # The truth positions not covered above: `elseif`, `xor`, broadcast `&` and `|`
+    for ex in (:(@filter(s, if photons < 0; false; elseif x > 0; dataset = 1; else; false; end)),
+               :(@filter(s, (photons > 0) ⊻ (dataset = 1))), :(@filter(s, (photons .> 0) .& (dataset = 1))),
+               :(@filter(s, (photons .> 0) .| (dataset = 1))))
+        @test_throws ArgumentError macroexpand(@__MODULE__, ex)
+    end
     # A macro's own arguments are its own: only the code it becomes is checked
     @test length(@filter(s, @_filter_above x threshold=1.5)) == 1
 end
