@@ -352,10 +352,12 @@ region = filter_roi(smld, (0.0, 2.0), (1.0, 3.0))   # x and y bounds, µm, inclu
   in a nested `@filter`, a free name is the inner emitter's property, else follows the outer
   condition, whose emitter is read only then. Keyword names, field names, types in `x::T` and
   quoted code are not names. The condition gives `true` or `false` (or `1` or `0`); one whose
-  truth can be an assignment's value (`dataset = 1`, also as an operand of `&&`, `||`, `&`, `|`
-  or `!` or a branch of `if`) is refused, as is an assignment into the emitter written through
-  `e` anywhere in it (`e.dataset = 1`, `e.v[1] = 0`, `(e.dataset, t) = (1, 0)`), except where a
-  construct binds `e` to another value.
+  truth can be an assignment's value (`dataset = 1`, also last in a `try`, returned, an operand
+  of `&&`, `||`, `&`, `|` or `!`, or the test or a branch of `if`) is refused, as is an
+  assignment written through the name `e` anywhere in it (`e.dataset = 1`, `e.v[1] = 0`,
+  `(e.dataset, t) = (1, 0)`), even where the condition binds `e` to something else: a copy to be
+  changed takes another name. The condition is the body of a function called once per emitter,
+  so `return v` gives that emitter's answer.
 - Properties: `x`, `y`, `z` (3D), `photons`; for the fit types also `bg`, `σ_x`, `σ_y`, `σ_z`,
   `σ_xy`, `σ_xz` and `σ_yz` (3D), `σ_photons`, `σ_bg`, `frame`, `dataset`, `track_id`, `id`.
 - `filter_frames` needs a `frame` field (`Emitter2DFit`, `Emitter3DFit`); `Emitter2D` and
@@ -409,9 +411,8 @@ by_dataset = merge_smld([smld_a, smld_b]; adjust_datasets = true)
   its methods handle, and is renumbered as 0.1.0 renumbered every mutable emitter: deep-copied
   and moved through those methods (`c.frame = c.frame + offset`, then the dataset), so nothing
   they write into the emitter or the objects it holds reaches the input. An immutable type is
-  rebuilt from its fields,
-  as in 0.1.0. Sums, moved numbers and result counts are exact: one that does not fit throws,
-  never wraps or rounds.
+  rebuilt from its fields, as in 0.1.0. Sums, moved numbers and result counts are exact: one
+  that does not fit throws, never wraps or rounds.
 - Metadata is a copy of the first input's, plus `"concatenated_from"` (`cat_smld`) or
   `"merged_from"`, `"frame_adjustment"` and `"dataset_adjustment"` (`merge_smld`). The other
   inputs' metadata are dropped.
