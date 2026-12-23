@@ -128,23 +128,23 @@ function get_pixel_centers(cam::AbstractCamera)
 end
 
 """
-    get_pixel_sizes(cam::AbstractCamera) -> (size_x, size_y)
+    get_pixel_sizes(cam) -> (size_x, size_y)
 
 Return a camera's pixel size (µm) along x and along y, for a whole sensor or a crop.
 
 Use it instead of `cam.pixel_edges_x[2] - cam.pixel_edges_x[1]`. Away from 0 each edge is rounded
 in proportion to its value, so the first pixel's width in a crop is off by that rounding, and a
-position computed from it is further off with every pixel. This function returns the first
-pixel's width where that places the axis's last edge as closely as the edge is stored, and
-otherwise the mean width along the axis. A whole-sensor [`IdealCamera`](@ref) with float edges
-therefore gives exactly the pixel size it was built with; a [`SCMOSCamera`](@ref), whose stored
-edges can differ from multiples of the pixel size by rounding, gives it to within
-`2 * eps(pixel_size)`.
+position computed from it is further off with every pixel. Along each axis of `n` pixels this
+function returns the first pixel's width if `n` of them give the stored last edge, and otherwise
+the mean width. A whole-sensor [`IdealCamera`](@ref) with float edges therefore gives exactly the
+pixel size it was built with; a [`SCMOSCamera`](@ref), whose stored edges can differ from
+multiples of the pixel size by rounding, gives it to within `eps(pixel_size)`.
 
-It works for any camera with `pixel_edges_x` and `pixel_edges_y`. The sizes have the edges' type,
-or its float type for whole-number edges. Pixels are assumed uniform along each axis and this is
-not checked: for uneven pixels the result is the mean size or, if it places the last edge, the
-first pixel's width. A camera with no pixels along an axis throws an `ArgumentError`.
+`cam` is any [`AbstractCamera`](@ref), or another object with `pixel_edges_x` and `pixel_edges_y`.
+The sizes have the edges' type, or its float type for whole-number edges. Pixels are assumed
+uniform along each axis and this is not checked: uneven pixels give the mean size, or the first
+pixel's width if `n` of them give the last edge. A camera with no pixels along an axis throws an
+`ArgumentError`.
 
 # Example
 ```jldoctest
@@ -165,7 +165,7 @@ julia> get_pixel_sizes(crop)
 # See also
 [`get_pixel_centers`](@ref)
 """
-get_pixel_sizes(cam::AbstractCamera) =
+get_pixel_sizes(cam) =
     (_axis_pixel_size(cam.pixel_edges_x, "x"), _axis_pixel_size(cam.pixel_edges_y, "y"))
 
 # The pixel size along one axis, computed in Float64 or wider so that narrow edges neither
@@ -176,8 +176,6 @@ function _axis_pixel_size(edges, axis)
     T = float(eltype(edges))
     W = promote_type(Float64, T)
     lo, hi = W(first(edges)), W(last(edges))
-    width = W(edges[begin + 1]) - lo
-    # The first width is the size if n of them reach the last edge to within its own rounding
-    fits = abs(n * width - (hi - lo)) <= eps(T(max(abs(lo), abs(hi))))
-    return T(fits ? width : (hi - lo) / n)
+    width = T(W(edges[begin + 1]) - lo)
+    return T(lo + n * W(width)) == T(hi) ? width : T((hi - lo) / n)
 end
