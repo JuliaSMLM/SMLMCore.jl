@@ -207,6 +207,14 @@ end
     @test occursin("Mean photons: 1100.0", own)
 end
 
+# An SMLD type that iterates something else than its stored emitters, and says so
+struct DeclaredTestSMLD <: SMLMCore.AbstractSMLD
+    emitters::Vector{Emitter2D{Float64}}
+end
+Base.iterate(s::DeclaredTestSMLD, i = 1) =
+    i > length(s.emitters) ? nothing : (s.emitters[i].photons, i + 1)
+Base.eltype(::Type{DeclaredTestSMLD}) = Float64
+
 @testset "collect keeps the emitter type" begin
     cam = IdealCamera(8, 8, 0.1)
     emitters = [Emitter2D{Float64}(0.1, 0.2, 500.0), Emitter2D{Float64}(0.3, 0.4, 600.0)]
@@ -220,8 +228,12 @@ end
 
     # An SMLD type of a caller's own iterates the same way
     own = OwnTestSMLD(emitters, cam, 2, 1, Dict{String,Any}())
-    @test eltype(own) === Emitter2D{Float64}
+    @test eltype(own) === eltype(typeof(own)) === Emitter2D{Float64}
     @test collect(own) isa Vector{Emitter2D{Float64}}
+
+    # A subtype's own eltype wins, and a type that is not concrete promises nothing
+    @test collect(DeclaredTestSMLD(emitters)) == [500.0, 600.0]
+    @test eltype(BasicSMLD) === eltype(BasicSMLD{Float64}) === eltype(SMLMCore.AbstractSMLD) === Any
 
     # Data sets of different emitter types still collect into one list
     other = BasicSMLD([Emitter3D{Float64}(0.1, 0.2, 0.3, 500.0)], cam, 2, 1)

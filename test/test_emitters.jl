@@ -124,12 +124,13 @@ end
         end
     end
 
-    # The first float past typemax(Int64), and the last one before it
     @test occursin(" $(2.0^63) photons", sprint(show, Emitter2D{Float64}(1, 2, 2.0^63)))
-    @test occursin(" $(Int64(prevfloat(2.0^63))) photons",
-        sprint(show, Emitter2D{Float64}(1, 2, prevfloat(2.0^63))))
 
-    # Other counts are shown as whole numbers, as before
+    # Every count that rounds to an Int is shown as that whole number, as before
+    @test occursin(" $(typemin(Int)) photons", sprint(show, Emitter2D{Float64}(1, 2, typemin(Int))))
+    @test occursin(" $(typemax(Int)) photons",
+        sprint(show, Emitter2D{BigFloat}(1, 2, big(typemax(Int)) + big"0.25")))
+    @test occursin(" 1000 photons", sprint(show, Emitter2D{ComplexF64}(1, 2, 999.6)))
     @test sprint(show, Emitter2D{Float64}(1, 2, 999.6)) == "Emitter2D{Float64}(1.0, 2.0 μm, 1000 photons)"
     @test sprint(show, Emitter3D{Float32}(1, 2, 3, -0.4)) == "Emitter3D{Float32}(1.0, 2.0, 3.0 μm, 0 photons)"
 end

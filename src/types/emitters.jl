@@ -281,9 +281,9 @@ end
 
 # Base.show methods for the emitter types: a compact one-line form and a detailed REPL form.
 
-# Photons in the one-line form: rounded to a whole number, or as they are when no Int holds them
-# (NaN or infinite, as a failed fit can give, or too large).
-_shown_photons(p) = typemin(Int) <= p <= typemax(Int) ? round(Int, p) : p
+# Photons in the one-line form: rounded to an Int, or as they are when that throws (NaN or
+# infinite, as a failed fit can give, or too large).
+_shown_photons(p) = try round(Int, p) catch; p end
 
 # --- Emitter2D ---
 

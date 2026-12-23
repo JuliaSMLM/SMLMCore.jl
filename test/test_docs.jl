@@ -115,7 +115,7 @@ end
         @test ran
     end
 
-    # The fits it builds have a covariance matrix that positions can have
+    # The fits it assigns to a name have a covariance matrix that positions can have
     fits = [getfield(m, n) for n in names(m; all = true)
         if isdefined(m, n) && getfield(m, n) isa Union{Emitter2DFit,Emitter3DFit}]
     @test any(e -> e isa Emitter2DFit, fits) && any(e -> e isa Emitter3DFit, fits)
