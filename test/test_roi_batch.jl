@@ -501,3 +501,16 @@ end
         @test all(count == rois_per_frame for count in values(frame_counts))
     end
 end
+
+@testset "collect keeps the ROI type" begin
+    cam = IdealCamera(64, 64, 0.1)
+    batch = ROIBatch(rand(Float32, 5, 5, 3), [1, 2, 3], [4, 5, 6], [1, 1, 2], cam)
+    @test eltype(batch) === eltype(typeof(batch)) === SingleROI{Float32}
+    @test collect(batch) isa Vector{SingleROI{Float32}}
+    again = ROIBatch(collect(batch), cam)
+    @test again.data == batch.data
+    @test (again.x_corners, again.y_corners, again.frame_indices) ==
+          (batch.x_corners, batch.y_corners, batch.frame_indices)
+    empty = ROIBatch(zeros(Float32, 5, 5, 0), Int[], Int[], Int[], cam)
+    @test length(ROIBatch(collect(empty), cam)) == 0
+end

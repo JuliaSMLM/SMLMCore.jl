@@ -97,6 +97,11 @@ Base.length(smld::AbstractSMLD) = length(smld.emitters)
 Base.iterate(smld::AbstractSMLD) = iterate(smld.emitters)
 Base.iterate(smld::AbstractSMLD, state) = iterate(smld.emitters, state)
 
+# The element type, so that `collect(smld)` is a vector of the emitter type and not a Vector{Any}.
+# It is a method on the type, so a subtype that declares its own `eltype` keeps it.
+Base.eltype(::Type{S}) where {S<:AbstractSMLD} =
+    isconcretetype(S) && hasfield(S, :emitters) ? eltype(fieldtype(S, :emitters)) : Any
+
 # Format an integer with thousands separators, for display.
 function format_with_commas(n::Integer)
     return replace(string(n), r"(?<=[0-9])(?=(?:[0-9]{3})+(?![0-9]))" => ",")

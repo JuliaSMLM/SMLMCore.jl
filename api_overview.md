@@ -193,9 +193,9 @@ e3d = Emitter3D{Float64}(1.5, 2.3, -0.5, 1000.0)    # x, y, z (µm), photons
 
 # Fit results: x, y, photons, bg, σ_x, σ_y, σ_photons, σ_bg, then keywords
 fit2d = Emitter2DFit{Float64}(1.5, 2.3, 1000.0, 10.0, 0.01, 0.01, 50.0, 2.0;
-    σ_xy = 0.005, frame = 5, dataset = 1, track_id = 2, id = 42)
+    σ_xy = 0.00005, frame = 5, dataset = 1, track_id = 2, id = 42)
 fit3d = Emitter3DFit{Float64}(1.5, 2.3, -0.5, 1000.0, 10.0, 0.01, 0.01, 0.02, 50.0, 2.0;
-    σ_xy = 0.005, σ_xz = 0.002, σ_yz = 0.003, frame = 5)
+    σ_xy = 0.00005, σ_xz = 0.00002, σ_yz = 0.00003, frame = 5)
 ```
 
 The keyword constructors need their positional values already of type `T`: write `1000.0`,
