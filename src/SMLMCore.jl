@@ -64,7 +64,8 @@ export
     physical_to_pixel,
     physical_to_pixel_index,
     compute_bin_edges,
-    get_pixel_centers
+    get_pixel_centers,
+    get_pixel_sizes
 
 # Filtering and operations
 export

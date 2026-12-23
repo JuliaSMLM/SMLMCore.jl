@@ -305,11 +305,14 @@ pixel_to_physical(1, 1, 0.1)             # (0.05, 0.05): the center of pixel (1,
 physical_to_pixel(0.05, 0.25, 0.1)       # (1.0, 3.0): pixel coordinates (column, row)
 physical_to_pixel_index(0.0, 0.0, 0.1)   # (1, 1): the pixel that holds the position
 centers_x, centers_y = get_pixel_centers(cam)               # every pixel center, µm
+size_x, size_y = get_pixel_sizes(cam)                      # pixel size along x and y, µm
 edges_x, edges_y = compute_bin_edges(1:512, 1:512, 0.1)    # pixel edges, µm, from 0
 ```
 
 - `pixel_to_physical`, `physical_to_pixel` and `physical_to_pixel_index` take one scalar pixel
   size: square pixels with the edges at 0. `get_pixel_centers` works for any camera.
+- `get_pixel_sizes` works for any camera of uniform pixels, a crop included. In a crop the first two
+  edges are rounded, so their difference is not the pixel size.
 - `physical_to_pixel_index` returns the pixel that holds the position: along each axis, pixel
   `n` covers `[(n - 1)·pixel_size, n·pixel_size)`, up to floating-point rounding (a position
   computed as `(n - 1) * pixel_size` can fall in pixel `n - 1`). It does not check bounds.

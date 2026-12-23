@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `get_pixel_sizes(cam)` returns the pixel size along x and y of any camera. A whole-sensor `IdealCamera` gives exactly the size it was built with, and a crop gives the mean width where the first pixel's width carries the rounding of edges far from 0.
+
 ### Fixed
 - An emitter whose photons are NaN, infinite or too large for an `Int` displays on one line, with the photons as they are; showing it, or a list that holds it, threw an `InexactError`. Other emitters display as before.
 - `collect` of an SMLD or an `ROIBatch` gives a vector of its emitter type or of `SingleROI{T}`, so `BasicSMLD(collect(smld), camera, n_frames, n_datasets)` and `ROIBatch(collect(batch), camera)` work. It gave a `Vector{Any}`, which neither constructor accepts. `eltype` of either returns that type; it returned `Any`. An SMLD type of another package gets the element type of its `emitters` field, unless it declares its own `eltype`. A list that is to take emitters of other types as well is `collect(SMLMCore.AbstractEmitter, smld)`.
