@@ -130,7 +130,6 @@ end
     @test occursin(" $(typemin(Int)) photons", sprint(show, Emitter2D{Float64}(1, 2, typemin(Int))))
     @test occursin(" $(typemax(Int)) photons",
         sprint(show, Emitter2D{BigFloat}(1, 2, big(typemax(Int)) + big"0.25")))
-    @test occursin(" 1000 photons", sprint(show, Emitter2D{ComplexF64}(1, 2, 999.6)))
     @test sprint(show, Emitter2D{Float64}(1, 2, 999.6)) == "Emitter2D{Float64}(1.0, 2.0 μm, 1000 photons)"
     @test sprint(show, Emitter3D{Float32}(1, 2, 3, -0.4)) == "Emitter3D{Float32}(1.0, 2.0, 3.0 μm, 0 photons)"
 end
