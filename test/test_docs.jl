@@ -42,6 +42,13 @@ end
     @test occursin("SMLMData 0.7.1 or earlier", section(readme, "Installation"))
 end
 
+# Whether the position covariance matrix is positive definite (its leading minors are > 0)
+_minor2(e) = e.σ_x^2 * e.σ_y^2 - e.σ_xy^2
+_possible_covariance(e::Emitter2DFit) = _minor2(e) > 0
+_possible_covariance(e::Emitter3DFit) = _minor2(e) > 0 &&
+    _minor2(e) * e.σ_z^2 + 2 * e.σ_xy * e.σ_xz * e.σ_yz -
+    e.σ_x^2 * e.σ_yz^2 - e.σ_y^2 * e.σ_xz^2 > 0
+
 const OVERVIEW = read(joinpath(dirname(@__DIR__), "api_overview.md"), String)
 const JULIA_BLOCK = r"```julia\n(.*?)\n```"s
 # The one hand-written listing of the types: the first julia block after its heading
@@ -106,6 +113,24 @@ end
             false
         end
         @test ran
+    end
+
+    # The fits it assigns to a name have a covariance matrix that positions can have
+    fits = [getfield(m, n) for n in names(m; all = true)
+        if isdefined(m, n) && getfield(m, n) isa Union{Emitter2DFit,Emitter3DFit}]
+    @test any(e -> e isa Emitter2DFit, fits) && any(e -> e isa Emitter3DFit, fits)
+    @test all(_possible_covariance, fits)
+end
+
+@testset "docstring examples: the fits have possible covariances" begin
+    for T in (:Emitter2DFit, :Emitter3DFit)
+        docs = Base.Docs.meta(SMLMCore)[Base.Docs.Binding(SMLMCore, T)].docs
+        text = join(join(d.text) for d in values(docs))
+        example = match(Regex("julia> (e = " * string(T) * "\\{Float64\\}\\(.*?\\);)", "s"), text)
+        @test example !== nothing
+        m = Module()
+        Core.eval(m, :(using SMLMCore))
+        @test _possible_covariance(Base.include_string(m, example[1][1:(end - 1)]))
     end
 end
 
