@@ -206,3 +206,25 @@ end
     @test occursin("Frames: 3", own)
     @test occursin("Mean photons: 1100.0", own)
 end
+
+@testset "collect keeps the emitter type" begin
+    cam = IdealCamera(8, 8, 0.1)
+    emitters = [Emitter2D{Float64}(0.1, 0.2, 500.0), Emitter2D{Float64}(0.3, 0.4, 600.0)]
+    smld = BasicSMLD(emitters, cam, 2, 1)
+    @test eltype(smld) === eltype(typeof(smld)) === Emitter2D{Float64}
+    @test collect(smld) isa Vector{Emitter2D{Float64}}
+    @test BasicSMLD(collect(smld), cam, 2, 1).emitters == emitters
+    @test collect(Iterators.flatten([smld, smld])) isa Vector{Emitter2D{Float64}}
+    empty = BasicSMLD(Emitter2D{Float64}[], cam, 2, 1)
+    @test BasicSMLD(collect(empty), cam, 2, 1) isa typeof(empty)
+
+    # An SMLD type of a caller's own iterates the same way
+    own = OwnTestSMLD(emitters, cam, 2, 1, Dict{String,Any}())
+    @test eltype(own) === Emitter2D{Float64}
+    @test collect(own) isa Vector{Emitter2D{Float64}}
+
+    # Data sets of different emitter types still collect into one list
+    other = BasicSMLD([Emitter3D{Float64}(0.1, 0.2, 0.3, 500.0)], cam, 2, 1)
+    @test length(collect(Iterators.flatten([smld, other]))) == 3
+    @test length(collect(Iterators.flatten(SMLMCore.AbstractSMLD[smld, own]))) == 4
+end

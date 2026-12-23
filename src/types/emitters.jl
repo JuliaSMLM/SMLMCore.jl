@@ -158,10 +158,10 @@ covariances (µm²).
 # Example
 ```jldoctest
 julia> e = Emitter3DFit{Float64}(1.0, 2.0, -0.5, 1000.0, 10.0, 0.01, 0.01, 0.02, 50.0, 2.0;
-                                 σ_xz=0.002, frame=5);
+                                 σ_xz=0.0001, frame=5);
 
 julia> (e.z, e.σ_z, e.σ_xz, e.frame)
-(-0.5, 0.02, 0.002, 5)
+(-0.5, 0.02, 0.0001, 5)
 ```
 """
 mutable struct Emitter3DFit{T} <: AbstractEmitter
@@ -281,12 +281,16 @@ end
 
 # Base.show methods for the emitter types: a compact one-line form and a detailed REPL form.
 
+# Photons in the one-line form: rounded to a whole number, or as they are when no Int holds them
+# (NaN or infinite, as a failed fit can give, or too large).
+_shown_photons(p) = typemin(Int) <= p <= typemax(Int) ? round(Int, p) : p
+
 # --- Emitter2D ---
 
 function Base.show(io::IO, e::Emitter2D{T}) where T
     x = round(e.x, digits=3)
     y = round(e.y, digits=3)
-    photons = round(Int, e.photons)
+    photons = _shown_photons(e.photons)
     print(io, "Emitter2D{$T}($(x), $(y) μm, $(photons) photons)")
 end
 
@@ -302,7 +306,7 @@ function Base.show(io::IO, e::Emitter3D{T}) where T
     x = round(e.x, digits=3)
     y = round(e.y, digits=3)
     z = round(e.z, digits=3)
-    photons = round(Int, e.photons)
+    photons = _shown_photons(e.photons)
     print(io, "Emitter3D{$T}($(x), $(y), $(z) μm, $(photons) photons)")
 end
 
@@ -317,7 +321,7 @@ end
 function Base.show(io::IO, e::Emitter2DFit{T}) where T
     x = round(e.x, digits=3)
     y = round(e.y, digits=3)
-    photons = round(Int, e.photons)
+    photons = _shown_photons(e.photons)
     print(io, "Emitter2DFit{$T}($(x), $(y) μm, $(photons) photons, frame=$(e.frame))")
 end
 
@@ -343,7 +347,7 @@ function Base.show(io::IO, e::Emitter3DFit{T}) where T
     x = round(e.x, digits=3)
     y = round(e.y, digits=3)
     z = round(e.z, digits=3)
-    photons = round(Int, e.photons)
+    photons = _shown_photons(e.photons)
     print(io, "Emitter3DFit{$T}($(x), $(y), $(z) μm, $(photons) photons, frame=$(e.frame))")
 end
 

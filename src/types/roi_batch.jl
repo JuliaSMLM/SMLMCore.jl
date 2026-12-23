@@ -180,6 +180,9 @@ Base.size(batch::ROIBatch) = (length(batch),)
 
 Base.iterate(batch::ROIBatch, state=1) = state > length(batch) ? nothing : (batch[state], state + 1)
 
+# The element type, so that `collect(batch)` is a Vector{SingleROI{T}} and not a Vector{Any}
+Base.eltype(::Type{ROIBatch{T,N,A,C}}) where {T,N,A<:AbstractArray{T,N},C<:AbstractCamera} = SingleROI{T}
+
 # ===== GPU Adaptation =====
 
 # `Adapt.adapt(to, batch)` moves only `data` (to a GPU, for `to = CuArray`). The corners, frame

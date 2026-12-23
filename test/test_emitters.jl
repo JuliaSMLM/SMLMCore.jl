@@ -109,3 +109,27 @@ end
     @test typeof(e2df.σ_x) === Float32
     @test typeof(e2df.σ_xy) === Float32
 end
+
+@testset "one-line display with photons that do not fit an Int" begin
+    # A failed fit can give NaN photons; a list of emitters shows each one on one line
+    for T in (Float32, Float64), p in T[NaN, Inf, -Inf, 1e20, -1e20]
+        emitters = (
+            Emitter2D{T}(1, 2, p), Emitter3D{T}(1, 2, 3, p),
+            Emitter2DFit{T}(1, 2, p, 10, 0.5, 0.5, 0, 50, 2, 1, 1, 0, 0),
+            Emitter3DFit{T}(1, 2, 3, p, 10, 0.5, 0.5, 0.5, 0, 0, 0, 50, 2, 1, 1, 0, 0),
+        )
+        for e in emitters
+            @test occursin(" μm, $p photons", sprint(show, e))
+            @test occursin("$p photons", sprint(show, MIME("text/plain"), [e]))
+        end
+    end
+
+    # The first float past typemax(Int64), and the last one before it
+    @test occursin(" $(2.0^63) photons", sprint(show, Emitter2D{Float64}(1, 2, 2.0^63)))
+    @test occursin(" $(Int64(prevfloat(2.0^63))) photons",
+        sprint(show, Emitter2D{Float64}(1, 2, prevfloat(2.0^63))))
+
+    # Other counts are shown as whole numbers, as before
+    @test sprint(show, Emitter2D{Float64}(1, 2, 999.6)) == "Emitter2D{Float64}(1.0, 2.0 μm, 1000 photons)"
+    @test sprint(show, Emitter3D{Float32}(1, 2, 3, -0.4)) == "Emitter3D{Float32}(1.0, 2.0, 3.0 μm, 0 photons)"
+end
