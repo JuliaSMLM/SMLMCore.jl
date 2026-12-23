@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `get_pixel_sizes(cam)` returns the pixel size along x and y of any camera. A whole-sensor `IdealCamera` gives exactly the size it was built with, and a crop gives the mean width where the first pixel's width carries the rounding of edges far from 0.
+
 ## [0.1.1] - 2026-12-08
 
 ### Fixed

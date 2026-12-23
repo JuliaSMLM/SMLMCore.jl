@@ -28,6 +28,7 @@ IdealCamera
 SCMOSCamera
 compute_bin_edges
 get_pixel_centers
+get_pixel_sizes
 ```
 
 ## ROI batches

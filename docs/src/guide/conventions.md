@@ -67,9 +67,10 @@ Pixels are labeled `(x, y) = (col, row)`; arrays are indexed `[row, col]`.
   columns 65 to 128 and rows 1 to 128 of a sensor with 0.12 µm pixels. Positions are then in
   sensor µm, and for a sensor of uniform square pixels `physical_to_pixel*` give sensor pixel
   numbers (column 65 for the crop's first column); for rectangular or uneven pixels use the
-  crop's edges, as above. For numbers within the crop, from `(1, 1)`, subtract the crop's first
-  edges from the position first. A pixel range (`65:128`) is refused, since a range always means
-  a whole sensor, from 0 µm.
+  crop's edges, as above. Take the pixel size from [`get_pixel_sizes`](@ref), not from the
+  difference of the first two edges, which are rounded in a crop. For numbers within the crop,
+  from `(1, 1)`, subtract the crop's first edges from the position first. A pixel range
+  (`65:128`) is refused, since a range always means a whole sensor, from 0 µm.
 
 ## Array order
 

@@ -181,6 +181,42 @@ end
         @test centers_y[2] ≈ 0.3
     end
 
+    @testset "Pixel sizes" begin
+        # A whole sensor gives the size it was built with: exactly for IdealCamera, to
+        # rounding for SCMOSCamera, whose stored edges are rounded multiples of it
+        for T in (Float32, Float64), p in T.((0.065, 0.0978, 0.1, 0.108, 0.1313)), n in (1, 2, 37, 512, 2048)
+            @test @inferred(get_pixel_sizes(IdealCamera(n, 3, (p, 2p)))) === (p, 2p)
+            sx, sy = @inferred get_pixel_sizes(SCMOSCamera(n, 3, (p, 2p), one(T)))
+            @test abs(sx - p) <= 2eps(p) && abs(sy - 2p) <= 2eps(2p)
+        end
+
+        # A crop: `n` pixels of the size returned reach every edge to within the edges' rounding;
+        # the first pixel's width misses by many times that
+        for T in (Float32, Float64), p in T.((0.065, 0.0978, 0.1)), r in (1500:2000, 1025:1537, 2:2049)
+            edges = IdealCamera(2048, 2048, p).pixel_edges_x[r]
+            s, _ = get_pixel_sizes(IdealCamera(edges, edges))
+            off(q) = maximum(abs(big(edges[i]) - edges[1] - (i - 1) * big(q)) for i in eachindex(edges))
+            @test s isa T
+            @test off(s) <= 3 * eps(edges[end])
+            @test s ≈ p rtol=4 * eps(edges[end]) / (length(edges) - 1) / p
+        end
+        edges = IdealCamera(2048, 2048, 0.1f0).pixel_edges_x[1501:2001]
+        @test 500 * abs((edges[2] - edges[1]) - 0.1f0) > 0.002
+        # The axes are independent, and one pixel's size is its width
+        @test get_pixel_sizes(IdealCamera(edges, edges[1:2])) === (0.1f0, edges[2] - edges[1])
+
+        # Whole-number edges give a float and do not overflow a narrow type
+        @test get_pixel_sizes(IdealCamera(4, 4, 1)) === (1.0, 1.0)
+        @test get_pixel_sizes(IdealCamera(collect(Int8(-100):Int8(100)), Int8[-100, 100])) === (1.0, 200.0)
+        # BigFloat keeps its precision
+        @test get_pixel_sizes(IdealCamera(7, 7, big(1) / 10)) == (big(1) / 10, big(1) / 10)
+        # Uneven pixels give the mean size
+        @test get_pixel_sizes(IdealCamera([0.0, 1.0, 4.0], [0.0, 1.0]))[1] === 2.0
+        # No pixels, no size
+        @test_throws "no pixels along x" get_pixel_sizes(IdealCamera(0, 3, 0.1))
+        @test_throws "no pixels along y" get_pixel_sizes(IdealCamera(3, 0, 0.1))
+    end
+
     @testset "Type Stability" begin
         @testset "Float32" begin
             # Test camera construction with Float32
