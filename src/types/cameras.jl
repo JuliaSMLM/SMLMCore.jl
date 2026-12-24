@@ -19,7 +19,7 @@ _check_count(nx, ny) = (nx >= 0 && ny >= 0) ||
     throw(ArgumentError("a camera needs pixel counts of 0 or more, not ($nx, $ny)"))
 
 # A pixel size of 0 gives pixels with no width, a negative one pixels that run backwards. NaN and
-# infinity are left to the check of the edges they give.
+# +infinity are left to the check of the edges they give.
 _check_pixel_size(p) = p <= 0 &&
     throw(ArgumentError("a camera's pixel size must be above 0 µm, not $p"))
 
@@ -394,9 +394,10 @@ _is_qe(q) = 0 <= q <= 1
 _check_qe(q::Real) = _is_qe(q) ||
     throw(ArgumentError("a camera's quantum efficiency must be a fraction from 0 to 1, not $q"))
 function _check_qe(q::Matrix)
+    all(_is_qe, q) && return true    # first: `findfirst` reads [1, 1] of a map with no rows
     i = findfirst(!_is_qe, q)
-    i === nothing || throw(ArgumentError("a camera's quantum efficiency must be a fraction from " *
-        "0 to 1, not $(q[i]) (row $(i[1]), column $(i[2]) of the map)"))
+    throw(ArgumentError("a camera's quantum efficiency must be a fraction from 0 to 1, not " *
+        "$(q[i]) (row $(i[1]), column $(i[2]) of the map)"))
 end
 
 # Pixel size in x and y, in the camera's `T`.
@@ -455,8 +456,11 @@ function _scmos_camera(::Type{T}, edges_x::Vector{T}, edges_y::Vector{T},
     _validate_camera_param(gain, nx, ny, "gain")
     _validate_camera_param(readnoise, nx, ny, "readnoise")
     _validate_camera_param(qe, nx, ny, "qe")
+    # a number is checked as given, before a narrow `T` can round it to 0 or 1; a map once in `T`,
+    # since a device array may refuse element reads
+    qe isa Real && _check_qe(qe)
     qe = _camera_param(T, qe, 1)
-    _check_qe(qe)
+    qe isa Matrix && _check_qe(qe)
     return SCMOSCamera{T}(edges_x, edges_y,
                           _camera_param(T, offset, 0), _camera_param(T, gain, 1),
                           _camera_param(T, readnoise, 0), qe)

@@ -197,6 +197,10 @@ end
         # a camera with no pixels too
         @test_throws ArgumentError IdealCamera(0, 0, 0.0)
         @test_throws ArgumentError SCMOSCamera(0, 0, 0.0, 1.5)
+        # pixel edges are not checked
+        back = [0.2, 0.1, 0.1]
+        @test IdealCamera(back, back).pixel_edges_x == back
+        @test SCMOSCamera(back, back; readnoise = 1.5).pixel_edges_y == back
         # the smallest positive size is accepted
         p = nextfloat(0.0)
         @test IdealCamera(3, 1, p).pixel_edges_x == SCMOSCamera(3, 1, p, 1.5).pixel_edges_x == p .* (0:3)
@@ -218,9 +222,11 @@ end
             @test_throws named SCMOSCamera(2, 2, 0.1, 1.5; qe = map)
             @test_throws named SCMOSCamera(edges, edges; readnoise = 1.5, qe = map)
         end
-        # the value is named in the camera's number type
-        @test_throws ArgumentError(message(90.0f0)) SCMOSCamera(2, 2, 0.1f0, 1.5f0; qe = 90)
-        @test_throws ArgumentError(message(1.5)) SCMOSCamera(2, 2, 0.1, 1.5; qe = 3//2)
+        # a number is named as given, and checked before a narrow type rounds it to 0 or 1
+        @test_throws ArgumentError(message(90)) SCMOSCamera(2, 2, 0.1f0, 1.5f0; qe = 90)
+        for q in (3//2, 100001//100000, -1//100000000)
+            @test_throws ArgumentError(message(q)) SCMOSCamera(2, 2, 1, Float16(1); qe = q)
+        end
 
         # both ends are accepted, 0 for a dead pixel in a map
         for T in (Float32, Float64), q in T.((0, eps(T), 0.82, 1))
@@ -229,6 +235,10 @@ end
             @test SCMOSCamera(2, 2, T(0.1), T(1.5); qe = map).qe === map
         end
         @test SCMOSCamera(2, 2, 1, 1; qe = 0).qe === 0
+        # a map for a camera with no pixels
+        for (nx, ny) in ((0, 0), (2, 0), (0, 2))
+            @test size(SCMOSCamera(nx, ny, 0.1, 1.5; qe = zeros(ny, nx)).qe) == (ny, nx)
+        end
     end
 
     @testset "Pixel sizes" begin
