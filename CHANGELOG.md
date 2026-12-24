@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `IdealCamera`, `SCMOSCamera` and `compute_bin_edges` refuse a pixel size of 0 or below with an `ArgumentError` that names the value. They gave pixels with no width, or pixels that run backwards. A camera built from pixel edges is not checked, as before.
+- `SCMOSCamera` refuses a quantum efficiency outside 0 to 1, or NaN, with an `ArgumentError` that names the value and, in a map, its pixel. A percentage (`qe = 90`) made photon counts wrong by a factor of 100. A `qe` of 0, a dead pixel in a map, is accepted.
+
 ## [0.1.2] - 2026-12-24
 
 ### Added

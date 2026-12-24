@@ -109,9 +109,10 @@ reading (ADU)                (n + ε) / gain + offset
 
 Each of `offset`, `gain`, `readnoise` and `qe` is a scalar, the same for every pixel, or a map of
 size `(ny, nx)`. Spec-sheet values give scalars; per-pixel calibration gives maps. The defaults,
-`offset = 0`, `gain = 1` and `qe = 1`, describe data already in photons. A scalar and a uniform map
-of the same value make different cameras: [`cat_smld`](@ref) and [`merge_smld`](@ref) refuse to
-combine them.
+`offset = 0`, `gain = 1` and `qe = 1`, describe data already in photons. `qe` is a fraction from 0
+(a dead pixel) to 1: another value, such as 90 for 90 %, throws an `ArgumentError`. A scalar and a
+uniform map of the same value make different cameras: [`cat_smld`](@ref) and
+[`merge_smld`](@ref) refuse to combine them.
 
 ## Frames, datasets and tracks
 

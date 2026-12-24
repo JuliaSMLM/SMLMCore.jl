@@ -224,6 +224,8 @@ cam_maps = SCMOSCamera(512, 512, 0.1, readnoise_map; offset = 100.0, gain = 0.5,
   `IdealCamera(512, 512, 0.1)`: a range numbers the whole sensor's pixels from 0 or from 1, and
   the edges start at 0. A range that starts anywhere else (a crop such as `101:612`) throws an
   `ArgumentError`; build a cropped camera from its pixel edges, `IdealCamera(edges_x, edges_y)`.
+- A pixel size must be above 0 and a `qe` from 0 to 1 (90 % is `qe = 0.9`); another value throws
+  an `ArgumentError`. Pixel edges are not checked.
 - An `SCMOSCamera`'s number type `T` is the promoted type of the numbers given: `pixel_size`
   (or the edges), `readnoise`, and `offset`, `gain` and `qe` when passed (a map by its element
   type). All `Float32` gives `SCMOSCamera{Float32}`; whole numbers take the type of the rest
