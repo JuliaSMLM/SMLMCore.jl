@@ -5,10 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.2] - 2026-12-24
 
 ### Added
-- `get_pixel_sizes(cam)` returns the pixel size along x and y of any camera. A whole-sensor `IdealCamera` gives exactly the size it was built with, and a crop gives the mean width where the first pixel's width carries the rounding of edges far from 0.
+- `get_pixel_sizes(cam)` returns the pixel size (µm) along x and along y of any camera, a whole sensor or a crop. Use it instead of the difference of the first two pixel edges: in a crop those edges are rounded, so their difference is not quite the pixel size. A whole-sensor `IdealCamera` gives exactly the size it was built with.
 
 ### Fixed
 - An emitter whose photons are NaN, infinite or too large for an `Int` displays on one line, with the photons as they are; showing it, or a list that holds it, threw an `InexactError`. Other emitters display as before.
@@ -81,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See git history for earlier changes.
 
-[Unreleased]: https://github.com/JuliaSMLM/SMLMCore.jl/compare/v0.1.1...HEAD
+[0.1.2]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.2
 [0.1.1]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.1
 [0.1.0]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.0
 [0.4.0]: https://github.com/JuliaSMLM/SMLMData.jl/releases/tag/v0.4.0
