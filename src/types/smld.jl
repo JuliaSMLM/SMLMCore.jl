@@ -113,7 +113,7 @@ end
 
 # Mean of the emitters' photons, for display. Float32 and Float16 values are summed in Float64: a
 # Float32 sum of a million emitters of 1000 photons is off by 0.8 %, and a Float16 sum overflows.
-_mean_photons(emitters) = sum(e -> _sum_value(e.photons), emitters) / length(emitters)
+_mean_photons(emitters) = sum(_sum_value(e.photons) for e in emitters) / length(emitters)
 _sum_value(x::Union{Float16,Float32}) = Float64(x)
 _sum_value(x) = x
 

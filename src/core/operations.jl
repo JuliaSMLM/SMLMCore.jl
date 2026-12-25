@@ -104,10 +104,11 @@ the missing field (a `FieldError` from Julia 1.12, an `ErrorException` before).
 - With `adjust_frames`, each input's frame numbers move by the sum of the earlier inputs'
   `n_frames`, and the result's `n_frames` is that sum over all inputs; without it, `n_frames` is
   the largest of the inputs'. `adjust_datasets` does the same for dataset numbers and
-  `n_datasets`. An input whose emitters lie in frames `1:n_frames` and datasets `1:n_datasets`
-  therefore keeps them apart from every other input's; numbers an input declares but does not
-  use stay empty in the result. This is not checked: a frame above an input's `n_frames` can
-  get the number of a later input's frame.
+  `n_datasets`. When every input's emitters lie in frames `1:n_frames`, `adjust_frames` therefore
+  keeps the inputs' frames apart, and when they lie in datasets `1:n_datasets`,
+  `adjust_datasets` keeps the inputs' datasets apart; numbers an input declares but does not use
+  stay empty in the result. This is not checked: a number outside that range can equal one from
+  another input.
 - The inputs are never modified. Each renumbered emitter is a new object, one per entry, even
   when an input lists the same emitter object more than once. Only the requested numbers are
   changed, so an emitter type with a `frame` field and no `dataset` field can be renumbered by

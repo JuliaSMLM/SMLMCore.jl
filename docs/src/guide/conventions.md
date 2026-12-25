@@ -71,9 +71,9 @@ Pixels are labeled `(x, y) = (col, row)`; arrays are indexed `[row, col]`.
   rows likewise. For a sensor of uniform square pixels `physical_to_pixel*` give sensor pixel
   numbers too (column 65 for the crop's first column), with the pixel size the sensor was built
   with. If only the crop is at hand, take the size from [`get_pixel_sizes`](@ref), not from the
-  difference of the first two edges, which are rounded in a crop. That size is still slightly off
-  for `Float32` edges, so `physical_to_pixel_index` can then name the neighboring pixel for a
-  position close to a pixel's edge; the crop's edges do not. A pixel range (`65:128`) is refused,
+  difference of the first two edges, which are rounded in a crop. That size can still be slightly
+  off for `Float32` edges, and `physical_to_pixel_index` can then name the neighboring pixel for
+  a position close to a pixel's edge; the crop's edges do not. A pixel range (`65:128`) is refused,
   since a range always means a whole sensor, from 0 µm.
 
 ## Array order
