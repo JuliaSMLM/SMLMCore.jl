@@ -245,7 +245,7 @@ frame_indices = rand(Int32(1):Int32(50), 100)
 batch = ROIBatch(data, x_corners, y_corners, frame_indices, camera)
 
 # From single ROIs: SingleROI{T} converts a tuple corner and an integer frame
-rois = [SingleROI{Float32}(rand(Float32, 11, 11), (10i, 10i), i) for i in 1:100]
+rois = [SingleROI{Float32}(rand(Float32, 11, 11), (5i, 5i), i) for i in 1:100]
 batch2 = ROIBatch(rois, camera)
 
 roi = batch[5]                          # a SingleROI
@@ -254,8 +254,9 @@ frames = [r.frame_idx for r in batch]   # iterating gives the ROIs in order
 ```
 
 The corner and frame vectors may hold any integer type; they are converted to `Int32`. ROIs
-must be square (else an `ArgumentError`), and each vector needs one entry per ROI (else a
-`DimensionMismatch`).
+must be square and corners and frames 1 or more (else an `ArgumentError`; software that counts
+from 0 needs 1 added to them), and each vector needs one entry per ROI (else a
+`DimensionMismatch`). An ROI that reaches past the camera's last column or row is not refused.
 
 On a GPU, only `data` moves; the corners, frame indices and camera stay on the host. Indexing
 and iteration need `data` on the host; use `Adapt.adapt(Array, batch_gpu)` first:
@@ -315,6 +316,8 @@ edges_x, edges_y = compute_bin_edges(1:512, 1:512, 0.1)    # pixel edges, µm, f
   size: square pixels with the edges at 0. `get_pixel_centers` works for any camera.
 - `get_pixel_sizes` works for any camera of uniform pixels, a crop included. In a crop the first two
   edges are rounded, so their difference is not the pixel size.
+- In a crop, `searchsortedlast(crop.pixel_edges_x, x)` is the column, from 1 within the crop, that
+  holds a position `x` inside it; add the crop's first column minus 1 for the sensor's column.
 - `physical_to_pixel_index` returns the pixel that holds the position: along each axis, pixel
   `n` covers `[(n - 1)·pixel_size, n·pixel_size)`, up to floating-point rounding (a position
   computed as `(n - 1) * pixel_size` can fall in pixel `n - 1`). It does not check bounds.

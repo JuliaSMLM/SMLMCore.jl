@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `IdealCamera`, `SCMOSCamera` and `compute_bin_edges` refuse a pixel size of 0 or below with an `ArgumentError` that names the value. They gave pixels with no width, or pixels that run backwards. A camera built from pixel edges is not checked, as before.
 - `SCMOSCamera` refuses a quantum efficiency outside 0 to 1, or NaN, with an `ArgumentError` that names the value and, in a map, its pixel. A percentage (`qe = 90`) made photon counts wrong by a factor of 100. A `qe` of 0, a dead pixel in a map, is accepted.
+- The mean photon count shown for an SMLD at the REPL is right for large tables of `Float32` emitters, and for `Float16` ones. It was summed in the emitters' own type: a million emitters of 1000 photons showed 1007.8, ten million of 1500 showed 1308.0. The stored photons were right.
+- `ROIBatch` refuses a corner or a frame below 1 with an `ArgumentError` that names the ROI. Corners and frames counted from 0 moved every position by a pixel and every frame by one. An ROI that reaches past the camera's last column or row is accepted, as before.
+- The conventions page finds the pixel of a position in a crop from the crop's own edges. The way it gave, `physical_to_pixel_index` with the size from `get_pixel_sizes`, can name the neighboring pixel when the edges are `Float32`. The ROI example in `api_overview.md` keeps its boxes on the camera.
 
 ## [0.1.2] - 2026-12-24
 
