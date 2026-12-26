@@ -212,7 +212,7 @@ end
     @testset "A quantum efficiency outside 0 to 1 is refused" begin
         edges = [0.0, 0.1, 0.2]
         message(q) = "a camera's quantum efficiency must be a fraction from 0 to 1, not $q"
-        for q in (90.0, 1.0 + eps(), -1.0, -eps(), NaN, Inf, -Inf)
+        for q in (90.0, 1.02, 1.0 + eps(), -0.1, -eps(), Inf, -Inf)
             @test_throws ArgumentError(message(q)) SCMOSCamera(2, 2, 0.1, 1.5; qe = q)
             @test_throws ArgumentError(message(q)) SCMOSCamera(edges, edges; readnoise = 1.5, qe = q)
             # one bad pixel of a map, named by its row and column
@@ -228,13 +228,16 @@ end
             @test_throws ArgumentError(message(q)) SCMOSCamera(2, 2, 1, Float16(1); qe = q)
         end
 
-        # both ends are accepted, 0 for a dead pixel in a map
-        for T in (Float32, Float64), q in T.((0, eps(T), 0.82, 1))
+        # both ends are accepted, and 0 and NaN mark a dead pixel in a map
+        for T in (Float32, Float64), q in T.((0, eps(T), 0.82, 1, NaN))
             @test SCMOSCamera(2, 2, T(0.1), T(1.5); qe = q).qe === q
             map = T[q 1; 0 0.5]
             @test SCMOSCamera(2, 2, T(0.1), T(1.5); qe = map).qe === map
         end
         @test SCMOSCamera(2, 2, 1, 1; qe = 0).qe === 0
+        # a dead pixel does not hide a wrong one after it
+        @test_throws ArgumentError(message(90.0) * " (row 2, column 2 of the map)") SCMOSCamera(
+            2, 2, 0.1, 1.5; qe = [NaN 0.8; 0.0 90.0])
         # a map for a camera with no pixels
         for (nx, ny) in ((0, 0), (2, 0), (0, 2))
             @test size(SCMOSCamera(nx, ny, 0.1, 1.5; qe = zeros(ny, nx)).qe) == (ny, nx)

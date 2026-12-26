@@ -224,8 +224,8 @@ cam_maps = SCMOSCamera(512, 512, 0.1, readnoise_map; offset = 100.0, gain = 0.5,
   `IdealCamera(512, 512, 0.1)`: a range numbers the whole sensor's pixels from 0 or from 1, and
   the edges start at 0. A range that starts anywhere else (a crop such as `101:612`) throws an
   `ArgumentError`; build a cropped camera from its pixel edges, `IdealCamera(edges_x, edges_y)`.
-- A pixel size must be above 0 and a `qe` from 0 to 1 (90 % is `qe = 0.9`), or the constructor
-  throws. Pixel edges are not checked.
+- A pixel size must be above 0 and a `qe` from 0 to 1 (90 % is `qe = 0.9`; in a map, 0 or `NaN`
+  marks a dead pixel), or the constructor throws. Pixel edges are not checked.
 - An `SCMOSCamera`'s number type `T` is the promoted type of the numbers given: `pixel_size`
   (or the edges), `readnoise`, and `offset`, `gain` and `qe` when passed (a map by its element
   type). All `Float32` gives `SCMOSCamera{Float32}`; whole numbers take the type of the rest
@@ -254,9 +254,10 @@ frames = [r.frame_idx for r in batch]   # iterating gives the ROIs in order
 ```
 
 The corner and frame vectors may hold any integer type; they are converted to `Int32`. ROIs
-must be square and corners and frames 1 or more (else an `ArgumentError`; software that counts
-from 0 needs 1 added to them), and each vector needs one entry per ROI (else a
-`DimensionMismatch`). An ROI that reaches past the camera's last column or row is not refused.
+must be square and corners and frames 1 or more (else an `ArgumentError`; add 1 to numbers
+counted from 0, and move an ROI that starts left of or above the camera's first pixel onto the
+camera), and each vector needs one entry per ROI (else a `DimensionMismatch`). An ROI that
+reaches past the camera's last column or row is not refused.
 
 On a GPU, only `data` moves; the corners, frame indices and camera stay on the host. Indexing
 and iteration need `data` on the host; use `Adapt.adapt(Array, batch_gpu)` first:

@@ -143,8 +143,8 @@ end
 function _check_from_one(numbers, name)
     k = findfirst(<(1), numbers)
     k === nothing || throw(ArgumentError(
-        "ROI $k has $name $(numbers[k]); corners and frames are numbered from 1 (add 1 to " *
-        "numbers counted from 0)"))
+        "ROI $k has $name $(numbers[k]); corners and frames are numbered from 1. Add 1 only to " *
+        "numbers counted from 0; an ROI cannot start left of or above the camera's first pixel"))
     return nothing
 end
 

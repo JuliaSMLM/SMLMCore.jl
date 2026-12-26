@@ -93,8 +93,9 @@ in Julia:
 - Its corner is the camera pixel `(x, y) = (col, row)` of its top-left pixel, numbered from 1:
   `corner` in a [`SingleROI`](@ref), `x_corners[k]` and `y_corners[k]` in an [`ROIBatch`](@ref).
   An `ROIBatch` with a corner or a frame below 1 throws an `ArgumentError`: add 1 to
-  numbers from software that counts from 0. An ROI that reaches past the camera's last column or
-  row is not refused.
+  numbers from software that counts from 0, and move an ROI that starts left of or above the
+  camera's first pixel onto the camera. An ROI that reaches past the camera's last column or row
+  is not refused.
 - Inside the ROI, `[1, 1]` is the top-left pixel. ROI pixel `data[row, col, k]` is camera pixel
   `(x, y) = (x_corners[k] + col - 1, y_corners[k] + row - 1)`. For uniform pixels of `Δx` × `Δy`
   its center is at `(x0 + (x_corners[k] + col - 1.5)·Δx, y0 + (y_corners[k] + row - 1.5)·Δy)`
@@ -117,9 +118,9 @@ reading (ADU)                (n + ε) / gain + offset
 Each of `offset`, `gain`, `readnoise` and `qe` is a scalar, the same for every pixel, or a map of
 size `(ny, nx)`. Spec-sheet values give scalars; per-pixel calibration gives maps. The defaults,
 `offset = 0`, `gain = 1` and `qe = 1`, describe data already in photons. `qe` is a fraction from 0
-(a dead pixel) to 1: another value, such as 90 for 90 %, throws an `ArgumentError`. A scalar and a
-uniform map of the same value make different cameras: [`cat_smld`](@ref) and
-[`merge_smld`](@ref) refuse to combine them.
+to 1: a value below or above, such as 90 for 90 %, throws an `ArgumentError`. In a map, 0 or `NaN`
+marks a dead pixel. A scalar and a uniform map of the same value make different cameras:
+[`cat_smld`](@ref) and [`merge_smld`](@ref) refuse to combine them.
 
 ## Frames, datasets and tracks
 

@@ -237,8 +237,8 @@ the signal chain these parameters describe.
 - `SCMOSCamera(pixel_edges_x, pixel_edges_y; readnoise, offset=0, gain=1, qe=1)`: from pixel
   edges (µm, vectors), which need not be uniform and are not checked; `readnoise` is required.
 
-A pixel size of 0 or below throws an `ArgumentError`, as does a `qe` outside 0 to 1 or NaN, in a
-number or anywhere in a map: 90 % is `qe = 0.9`. A `qe` of 0, a dead pixel in a map, is accepted.
+A pixel size of 0 or below throws an `ArgumentError`, as does a `qe` below 0 or above 1, in a
+number or anywhere in a map: 90 % is `qe = 0.9`. In a map, 0 or `NaN` marks a dead pixel.
 
 Each calibration value is a number or a map (a matrix). The camera's number type `T` is the
 promoted type of the numbers given: the pixel size (or the edges), `readnoise`, and `offset`,
@@ -389,8 +389,9 @@ _camera_param(::Type{T}, x::Real, default) where {T} = _exact_convert(T, x)
 _camera_param(::Type{T}, x::AbstractMatrix{<:Real}, default) where {T} = _as_matrix(T, x)
 _camera_param(::Type{T}, ::Nothing, default) where {T} = convert(T, default)
 
-# A quantum efficiency is a fraction from 0 (a dead pixel in a map) to 1, so not a percentage or NaN.
-_is_qe(q) = 0 <= q <= 1
+# A quantum efficiency is a fraction from 0 to 1, so not a percentage. In a map, 0 or NaN marks a
+# dead pixel.
+_is_qe(q) = isnan(q) || 0 <= q <= 1
 _check_qe(q::Real) = _is_qe(q) ||
     throw(ArgumentError("a camera's quantum efficiency must be a fraction from 0 to 1, not $q"))
 function _check_qe(q::Matrix)
