@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.3] - 2026-12-25
 
 ### Fixed
 - `IdealCamera`, `SCMOSCamera` and `compute_bin_edges` refuse a pixel size of 0 or below with an `ArgumentError` that names the value. They gave pixels with no width, or pixels that run backwards. A camera built from pixel edges is not checked, as before.
@@ -90,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See git history for earlier changes.
 
-[Unreleased]: https://github.com/JuliaSMLM/SMLMCore.jl/compare/v0.1.2...HEAD
+[0.1.3]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.3
 [0.1.2]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.2
 [0.1.1]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.1
 [0.1.0]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.0
