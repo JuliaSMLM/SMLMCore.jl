@@ -5,7 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.3] - 2026-12-25
+
+### Fixed
+- `IdealCamera`, `SCMOSCamera` and `compute_bin_edges` refuse a pixel size of 0 or below with an `ArgumentError` that names the value. They gave pixels with no width, or pixels that run backwards. Pixel edges given as vectors are not checked, as before.
+- `SCMOSCamera` refuses a quantum efficiency below 0 or above 1 with an `ArgumentError` that names the value and, in a map, its pixel. A percentage (`qe = 90`) made photon counts wrong by a factor of 100. In a map, 0 or `NaN` marks a dead pixel, and both are accepted, as before.
+- The mean photon count shown for an SMLD at the REPL is right for large tables of `Float32` emitters, and for `Float16` ones. It was summed in the emitters' own type: a million emitters of 1000 photons showed 1007.8, ten million of 1500 showed 1308.0. The stored photons were right.
+- `ROIBatch` refuses a corner or a frame below 1 with an `ArgumentError` that names the ROI. Corners and frames counted from 0 moved every position by a pixel and every frame by one. An ROI that starts left of or above the camera's first pixel is refused with them: move it onto the camera. One that reaches past the camera's last column or row is accepted, as before.
+- The conventions page finds the pixel of a position in a crop from the crop's own edges. The way it gave, `physical_to_pixel_index` with the size from `get_pixel_sizes`, can name the neighboring pixel when the edges are `Float32`. The ROI example in `api_overview.md` keeps its boxes on the camera.
 
 ## [0.1.2] - 2026-12-24
 
@@ -83,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See git history for earlier changes.
 
-[Unreleased]: https://github.com/JuliaSMLM/SMLMCore.jl/compare/v0.1.2...HEAD
+[0.1.3]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.3
 [0.1.2]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.2
 [0.1.1]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.1
 [0.1.0]: https://github.com/JuliaSMLM/SMLMCore.jl/releases/tag/v0.1.0

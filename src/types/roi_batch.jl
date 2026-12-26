@@ -72,8 +72,9 @@ are the camera's first pixel edges (0 for a whole sensor); see [ROIs](@ref).
 
 # Constructors
 - `ROIBatch(data, x_corners, y_corners, frame_indices, camera)`: the corner and frame vectors
-  may hold any integer type and are converted to `Int32`. ROIs must be square (else an
-  `ArgumentError`), and each vector needs one entry per ROI (else a `DimensionMismatch`).
+  may hold any integer type and are converted to `Int32`. ROIs must be square and corners and
+  frames 1 or more (else an `ArgumentError`), and each vector needs one entry per ROI (else a
+  `DimensionMismatch`). An ROI that reaches past the camera's last column or row is not refused.
 - `ROIBatch(rois::Vector{SingleROI{T}}, camera)`: from single ROIs of one size; an empty vector
   gives an empty batch.
 
@@ -129,9 +130,22 @@ struct ROIBatch{T,N,A<:AbstractArray{T,N},C<:AbstractCamera}
             "Must have one y_corner per ROI (got $(length(y_corners)) for $n_rois ROIs)"))
         length(frame_indices) == n_rois || throw(DimensionMismatch(
             "Must have one frame index per ROI (got $(length(frame_indices)) for $n_rois ROIs)"))
+        _check_from_one(x_corners, "x corner")
+        _check_from_one(y_corners, "y corner")
+        _check_from_one(frame_indices, "frame")
 
         new{T,3,A,C}(data, x_corners, y_corners, frame_indices, camera, roi_size)
     end
+end
+
+# Software that counts from 0 gives corners and frames of 0. Taken as they are, they would move every
+# position by a pixel and every frame by one.
+function _check_from_one(numbers, name)
+    k = findfirst(<(1), numbers)
+    k === nothing || throw(ArgumentError(
+        "ROI $k has $name $(numbers[k]); corners and frames are numbered from 1. Add 1 only to " *
+        "numbers counted from 0; an ROI cannot start left of or above the camera's first pixel"))
+    return nothing
 end
 
 function ROIBatch(data::AbstractArray{T,3}, x_corners::Vector, y_corners::Vector,

@@ -207,6 +207,18 @@ end
     @test occursin("Mean photons: 1100.0", own)
 end
 
+@testset "The mean photons shown are right for large tables and narrow floats" begin
+    # Summed in the emitters' type, the first shows 1007.8, the second 1234.6 and the Float16 one Inf
+    cam = IdealCamera(64, 64, 0.1f0)
+    shown(smld) = match(r"Mean photons: (.*)", sprint(show, MIME("text/plain"), smld))[1]
+    for (T, n, photons) in ((Float32, 10^6, 1000), (Float32, 10^6, 1234.5), (Float16, 100, 1000),
+                            (Float64, 10, 1000), (Int, 3, 1000), (BigFloat, 3, 1000))
+        emitters = fill(Emitter2D{T}(1, 1, photons), n)
+        @test shown(BasicSMLD(emitters, cam, 1, 1)) == string(float(photons))
+        @test shown(OwnTestSMLD(emitters, cam, 1, 1, Dict{String,Any}())) == string(float(photons))
+    end
+end
+
 # An SMLD type that iterates something else than its stored emitters, and says so
 struct DeclaredTestSMLD <: SMLMCore.AbstractSMLD
     emitters::Vector{Emitter2D{Float64}}

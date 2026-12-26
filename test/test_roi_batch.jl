@@ -194,6 +194,26 @@ end
 
         @test_throws DimensionMismatch ROIBatch(data, x_corners, y_corners, frame_indices, camera)
     end
+
+    @testset "Corners and frames below 1 are refused, and the ROI is named" begin
+        camera = IdealCamera(64, 48, 0.1)
+        batch(x, y, f; data = zeros(Float32, 7, 7, 3)) = ROIBatch(data, x, y, f, camera)
+        message(name, value) = "ROI 2 has $name $value; corners and frames are numbered from 1"
+        good = [1, 1, 1]
+        for bad in ([1, 0, 1], [1, -3, 0], Int32[1, 0, 1])
+            @test_throws ArgumentError batch(bad, good, good)
+            @test_throws message("x corner", bad[2]) batch(bad, good, good)
+            @test_throws message("y corner", bad[2]) batch(good, bad, good)
+            @test_throws message("frame", bad[2]) batch(good, good, bad)
+        end
+        rois = [SingleROI{Float32}(zeros(7, 7), (1, 1), f) for f in 0:2]
+        @test_throws "ROI 1 has frame 0;" ROIBatch(rois, camera)
+
+        # 1 is the first corner and frame; past the camera's last column or row is not refused
+        @test batch(good, good, good).x_corners == good
+        @test batch([58, 59, 64], [42, 43, 48], [1, 2, 900]).x_corners == [58, 59, 64]
+        @test length(batch(Int[], Int[], Int[]; data = zeros(Float32, 7, 7, 0))) == 0
+    end
 end
 
 @testset "ROIBatch Indexing" begin

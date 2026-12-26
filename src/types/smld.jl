@@ -49,6 +49,9 @@ the numbers of frames and datasets.
 `T` is the element type of the camera's pixel edges (not of the emitters), and `E` is the emitter
 type.
 
+At the REPL an SMLD shows the mean of its emitters' `photons`, in their units: for fits of
+[`SCMOSCamera`](@ref) data these can be photoelectrons, as [`Emitter2DFit`](@ref) explains.
+
 # Constructors
 - `BasicSMLD(emitters, camera, n_frames, n_datasets, metadata = Dict{String,Any}())`:
   `metadata` must be a `Dict{String,Any}`; write `Dict{String,Any}("exposure_time" => 0.1)`. A
@@ -108,6 +111,12 @@ function format_with_commas(n::Integer)
 end
 
 
+# Mean of the emitters' photons, for display. Float32 and Float16 values are summed in Float64: a
+# Float32 sum of a million emitters of 1000 photons is off by 0.8 %, and a Float16 sum overflows.
+_mean_photons(emitters) = sum(_sum_value(e.photons) for e in emitters) / length(emitters)
+_sum_value(x::Union{Float16,Float32}) = Float64(x)
+_sum_value(x) = x
+
 # Base.show methods for AbstractSMLD types: a compact one-line form and a detailed REPL form.
 
 # --- Generic AbstractSMLD compact show method ---
@@ -137,8 +146,7 @@ function Base.show(io::IO, ::MIME"text/plain", smld::BasicSMLD{T,E}) where {T,E}
     
     # Find mean photons per emitter
     if n_emitters > 0
-        mean_photons = sum(e.photons for e in smld.emitters) / n_emitters
-        mean_photons = round(mean_photons, digits=1)
+        mean_photons = round(_mean_photons(smld.emitters), digits=1)
     else
         mean_photons = "N/A"
     end
@@ -179,8 +187,7 @@ function Base.show(io::IO, ::MIME"text/plain", smld::S) where {S<:AbstractSMLD}
     
     # Find mean photons per emitter
     if n_emitters > 0 && all(hasfield(typeof(e), :photons) for e in smld.emitters)
-        mean_photons = sum(e.photons for e in smld.emitters) / n_emitters
-        mean_photons = round(mean_photons, digits=1)
+        mean_photons = round(_mean_photons(smld.emitters), digits=1)
         photon_info = "Mean photons: $mean_photons"
     else
         photon_info = "Mean photons: N/A"

@@ -181,6 +181,69 @@ end
         @test centers_y[2] ≈ 0.3
     end
 
+    @testset "A pixel size of 0 or below is refused" begin
+        message(p) = "a camera's pixel size must be above 0 µm, not $p"
+        for p in (0.0, -0.0, -0.1, 0.0f0, -0.1f0, Float16(-0.5), 0, -1, 0//1, -1//10, -Inf)
+            @test_throws ArgumentError(message(p)) IdealCamera(4, 3, p)
+            @test_throws ArgumentError(message(p)) IdealCamera(1:4, 0:2, p)
+            @test_throws ArgumentError(message(p)) compute_bin_edges(1:4, 1:3, p)
+            @test_throws ArgumentError(message(p)) SCMOSCamera(4, 3, p, 1.5)
+            # each axis of rectangular pixels
+            for sizes in ((p, one(p)), (one(p), p))
+                @test_throws ArgumentError(message(p)) IdealCamera(4, 3, sizes)
+                @test_throws ArgumentError(message(p)) SCMOSCamera(4, 3, sizes, 1.5)
+            end
+        end
+        # a camera with no pixels too
+        @test_throws ArgumentError IdealCamera(0, 0, 0.0)
+        @test_throws ArgumentError SCMOSCamera(0, 0, 0.0, 1.5)
+        # pixel edges are not checked
+        back = [0.2, 0.1, 0.1]
+        @test IdealCamera(back, back).pixel_edges_x == back
+        @test SCMOSCamera(back, back; readnoise = 1.5).pixel_edges_y == back
+        # the smallest positive size is accepted
+        p = nextfloat(0.0)
+        @test IdealCamera(3, 1, p).pixel_edges_x == SCMOSCamera(3, 1, p, 1.5).pixel_edges_x == p .* (0:3)
+        # NaN fails with the edges it gives, as before
+        @test_throws InexactError IdealCamera(4, 3, NaN)
+        @test_throws InexactError SCMOSCamera(4, 3, NaN, 1.5)
+    end
+
+    @testset "A quantum efficiency outside 0 to 1 is refused" begin
+        edges = [0.0, 0.1, 0.2]
+        message(q) = "a camera's quantum efficiency must be a fraction from 0 to 1, not $q"
+        for q in (90.0, 1.02, 1.0 + eps(), -0.1, -eps(), Inf, -Inf)
+            @test_throws ArgumentError(message(q)) SCMOSCamera(2, 2, 0.1, 1.5; qe = q)
+            @test_throws ArgumentError(message(q)) SCMOSCamera(edges, edges; readnoise = 1.5, qe = q)
+            # one bad pixel of a map, named by its row and column
+            map = fill(0.8, 2, 2)
+            map[1, 2] = q
+            named = ArgumentError(message(q) * " (row 1, column 2 of the map)")
+            @test_throws named SCMOSCamera(2, 2, 0.1, 1.5; qe = map)
+            @test_throws named SCMOSCamera(edges, edges; readnoise = 1.5, qe = map)
+        end
+        # a number is named as given, and checked before a narrow type rounds it to 0 or 1
+        @test_throws ArgumentError(message(90)) SCMOSCamera(2, 2, 0.1f0, 1.5f0; qe = 90)
+        for q in (3//2, 100001//100000, -1//100000000)
+            @test_throws ArgumentError(message(q)) SCMOSCamera(2, 2, 1, Float16(1); qe = q)
+        end
+
+        # both ends are accepted, and 0 and NaN mark a dead pixel in a map
+        for T in (Float32, Float64), q in T.((0, eps(T), 0.82, 1, NaN))
+            @test SCMOSCamera(2, 2, T(0.1), T(1.5); qe = q).qe === q
+            map = T[q 1; 0 0.5]
+            @test SCMOSCamera(2, 2, T(0.1), T(1.5); qe = map).qe === map
+        end
+        @test SCMOSCamera(2, 2, 1, 1; qe = 0).qe === 0
+        # a dead pixel does not hide a wrong one after it
+        @test_throws ArgumentError(message(90.0) * " (row 2, column 2 of the map)") SCMOSCamera(
+            2, 2, 0.1, 1.5; qe = [NaN 0.8; 0.0 90.0])
+        # a map for a camera with no pixels
+        for (nx, ny) in ((0, 0), (2, 0), (0, 2))
+            @test size(SCMOSCamera(nx, ny, 0.1, 1.5; qe = zeros(ny, nx)).qe) == (ny, nx)
+        end
+    end
+
     @testset "Pixel sizes" begin
         # A whole sensor gives the size it was built with: exactly for IdealCamera, to
         # rounding for SCMOSCamera, whose stored edges are rounded multiples of it
@@ -607,13 +670,11 @@ end
         @test SCMOSCamera(4, 4, 1//10, big(1.5)).pixel_edges_x[2] == big(1) / 10
         @test setprecision(() -> SCMOSCamera(4, 4, 0.5, 1.0; gain = 1//10).gain, BigFloat, 8) === 0.1
         # each part of the generated-edge check: exact for a whole-number pixel size (edges that
-        # still increase), finite, the endpoint; a pixel size that is not positive is not
-        # checked, nor a type that is not a float
+        # still increase), finite, the endpoint; a type that is not a float is not checked
         @test_throws InexactError SCMOSCamera(1000, 1, 3, Float16(1))
         @test_throws InexactError IdealCamera(1000, 1, Float16(3))
-        @test_throws InexactError IdealCamera(4, 4, -Inf)
+        @test_throws InexactError IdealCamera(4, 4, Inf)
         @test_throws InexactError SCMOSCamera(70000, 1, Float16(1.5), Float16(1))
-        @test IdealCamera(4, 4, -0.1).pixel_edges_x[end] ≈ -0.4 && SCMOSCamera(4, 4, -0.1, 1.0) isa SCMOSCamera
         @test SCMOSCamera(4, 1, 1//2, 1).pixel_edges_x == [0, 1//2, 1, 3//2, 2]
         @test_throws InexactError compute_bin_edges(1:4, 1:4, NaN)
         # a Rational is rounded once to the nearest value, whatever BigFloat's precision: an

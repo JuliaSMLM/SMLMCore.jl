@@ -18,6 +18,11 @@ abstract type AbstractCamera end
 _check_count(nx, ny) = (nx >= 0 && ny >= 0) ||
     throw(ArgumentError("a camera needs pixel counts of 0 or more, not ($nx, $ny)"))
 
+# A pixel size of 0 gives pixels with no width, a negative one pixels that run backwards. NaN and
+# +infinity are left to the check of the edges they give.
+_check_pixel_size(p) = p <= 0 &&
+    throw(ArgumentError("a camera's pixel size must be above 0 µm, not $p"))
+
 # Edges of `length(centers)` pixels of width `pixel_size` (µm), the first at 0, in the type of
 # `pixel_size`. `centers` numbers a whole sensor's pixels from 0 or from 1; any other start
 # would be a crop, whose edges do not start at 0, so it is refused.
@@ -26,6 +31,7 @@ function compute_edges_1d(centers::AbstractUnitRange, pixel_size::T) where T<:Re
         "pixel range $centers starts at $(first(centers)): a pixel range numbers a whole " *
         "sensor's pixels from 0 or from 1, and its edges start at 0 µm. For a cropped camera, " *
         "pass the crop's pixel edges in µm: IdealCamera(pixel_edges_x, pixel_edges_y)"))
+    _check_pixel_size(pixel_size)
     n_centers = length(centers)
     edges = Vector{T}(undef, n_centers + 1)
 
@@ -49,11 +55,11 @@ end
 function _check_generated_edges(edges::AbstractVector{T}, p, f::Symbol) where {T<:AbstractFloat}
     n = length(edges) - 1
     # with a whole-number `p`, `k·p` in Int when every product fits, else in BigInt
-    q = !isinteger(p) ? nothing : abs(p) <= typemax(Int) ÷ max(n, 1) ? Int(p) : BigInt(p)
+    q = !isinteger(p) ? nothing : p <= typemax(Int) ÷ max(n, 1) ? Int(p) : BigInt(p)
     prev = zero(T)
     for (i, x) in enumerate(edges)
         k = i - 1
-        ok = isfinite(x) && (q === nothing || x == k * q) && (k == 0 || p <= 0 || x > prev)
+        ok = isfinite(x) && (q === nothing || x == k * q) && (k == 0 || x > prev)
         ok || throw(InexactError(f, T, q === nothing ? k * big(p) : k * q))
         prev = x
     end
@@ -69,11 +75,10 @@ Return the pixel edges in x and y (µm) of `length(centers_x)` × `length(center
 `pixel_size` is a number (square pixels) or a tuple `(size_x, size_y)` (rectangular pixels).
 `centers_x` and `centers_y` (`AbstractUnitRange`s) number a whole sensor's pixels from 0 or
 from 1, so `0:2` and `1:3` give the same edges; a range that starts anywhere else throws an
-`ArgumentError`. Each edge vector has the type of its pixel size, checked as for
-[`IdealCamera`](@ref): whole-number edges that do not fit an integer type throw an
-`OverflowError` or `InexactError`, and float edges that are not finite, apart (for a positive
-pixel size) and, for a whole-number pixel size, exact throw an `InexactError` (a NaN pixel size
-gave NaN edges).
+`ArgumentError`, as does a pixel size of 0 or below. Each edge vector has the type of its pixel
+size, checked as for [`IdealCamera`](@ref): whole-number edges that do not fit an integer type
+throw an `OverflowError` or `InexactError`, and float edges that are not finite, apart and, for a
+whole-number pixel size, exact throw an `InexactError` (a NaN pixel size gave NaN edges).
 
 # Example
 ```jldoctest
@@ -110,17 +115,18 @@ the crop's corner for a crop); see [Pixels and coordinates](@ref).
 # Constructors
 - `IdealCamera(nx, ny, pixel_size)`: `nx` × `ny` pixels of `pixel_size` µm at the sample.
   `pixel_size` is a number (square pixels) or a tuple `(size_x, size_y)` of one type
-  (rectangular pixels); `T` is its type. The edges `0, Δx, 2Δx, ...` are computed in `T`: whole
-  numbers that do not fit an integer `T` throw an `OverflowError` or `InexactError`, and in a
-  float `T` the edges must be finite, apart for a positive pixel size, and exact for a
-  whole-number one, or an `InexactError` is thrown (4096 pixels of 1 µm in `Float16`).
+  (rectangular pixels), and `T` is its type; a size of 0 or below throws an `ArgumentError`.
+  The edges `0, Δx, 2Δx, ...` are computed in `T`: whole numbers that do not fit an integer `T`
+  throw an `OverflowError` or `InexactError`, and in a float `T` the edges must be finite, apart,
+  and exact for a whole-number pixel size, or an `InexactError` is thrown (4096 pixels of 1 µm in
+  `Float16`).
 - `IdealCamera(pixel_centers_x, pixel_centers_y, pixel_size)`: the same, with the whole
   sensor's pixels numbered by `AbstractUnitRange`s from 0 or from 1, so `0:511` and `1:512`
   give the same camera as `512`. A range that starts anywhere else throws an `ArgumentError`:
   a camera's edges start at 0, so a crop such as `101:612` is not a range camera.
 - `IdealCamera(pixel_edges_x, pixel_edges_y)`: from the edges themselves (µm, `Vector{T}`).
-  A cropped camera is built this way, from the crop's edges; `physical_to_pixel*` assume edges
-  from 0 (see [Pixels and coordinates](@ref)).
+  A cropped camera is built this way, from the crop's edges, which are not checked;
+  `physical_to_pixel*` assume edges from 0 (see [Pixels and coordinates](@ref)).
 
 # Example
 ```jldoctest
@@ -229,7 +235,10 @@ the signal chain these parameters describe.
 - `SCMOSCamera(nx, ny, pixel_size, readnoise; offset=0, gain=1, qe=1)`: `nx` × `ny` pixels of
   `pixel_size` µm at the sample, a number or a tuple `(size_x, size_y)`.
 - `SCMOSCamera(pixel_edges_x, pixel_edges_y; readnoise, offset=0, gain=1, qe=1)`: from pixel
-  edges (µm, vectors), which need not be uniform; `readnoise` is required.
+  edges (µm, vectors), which need not be uniform and are not checked; `readnoise` is required.
+
+A pixel size of 0 or below throws an `ArgumentError`, as does a `qe` below 0 or above 1, in a
+number or anywhere in a map: 90 % is `qe = 0.9`. In a map, 0 or `NaN` marks a dead pixel.
 
 Each calibration value is a number or a map (a matrix). The camera's number type `T` is the
 promoted type of the numbers given: the pixel size (or the edges), `readnoise`, and `offset`,
@@ -240,9 +249,9 @@ converted to `T`, and a map that is already a `Matrix{T}` is stored as given, no
 of the wrong size throws a `DimensionMismatch`; a whole number (an edge, the pixel size, an edge
 it gives, a calibration value; an integer or a whole Rational) that `T` cannot hold exactly
 throws an `InexactError` (an `OverflowError` for an edge past an integer `T`), as do edges
-generated from a positive pixel size that `T` cannot keep finite and apart (4096 pixels of 1 µm
-in `Float16`) and a positive pixel size that becomes 0 in `T`. A fractional Rational is rounded
-once into a float `T`, from its value, not from its numerator and denominator in `T`.
+generated from a pixel size that `T` cannot keep finite and apart (4096 pixels of 1 µm in
+`Float16`) and a pixel size that becomes 0 in `T`. A fractional Rational is rounded once into a
+float `T`, from its value, not from its numerator and denominator in `T`.
 
 # Example
 A 2048 × 2048 sensor of 6.5 µm pixels behind a 100× objective has pixels of 0.065 µm at the
@@ -302,7 +311,7 @@ function _uniform_edges(::Type{T}, n::Integer, p) where {T}
     # a whole-number pitch: each edge from its whole number `i·p`, held exactly or refused (in any
     # float type, BigFloat included); another pitch: a range, as in 0.1.0
     edges = if isinteger(p)
-        q = abs(p) <= typemax(Int) ÷ max(n, 1) ? Int(p) : BigInt(p)
+        q = p <= typemax(Int) ÷ max(n, 1) ? Int(p) : BigInt(p)
         T[T(i * q) for i in 0:n]
     else
         collect(T, range(zero(T), n * p, length = n + 1))
@@ -380,12 +389,25 @@ _camera_param(::Type{T}, x::Real, default) where {T} = _exact_convert(T, x)
 _camera_param(::Type{T}, x::AbstractMatrix{<:Real}, default) where {T} = _as_matrix(T, x)
 _camera_param(::Type{T}, ::Nothing, default) where {T} = convert(T, default)
 
+# A quantum efficiency is a fraction from 0 to 1, so not a percentage. In a map, 0 or NaN marks a
+# dead pixel.
+_is_qe(q) = isnan(q) || 0 <= q <= 1
+_check_qe(q::Real) = _is_qe(q) ||
+    throw(ArgumentError("a camera's quantum efficiency must be a fraction from 0 to 1, not $q"))
+function _check_qe(q::Matrix)
+    all(_is_qe, q) && return true    # first: `findfirst` reads [1, 1] of a map with no rows
+    i = findfirst(!_is_qe, q)
+    throw(ArgumentError("a camera's quantum efficiency must be a fraction from 0 to 1, not " *
+        "$(q[i]) (row $(i[1]), column $(i[2]) of the map)"))
+end
+
 # Pixel size in x and y, in the camera's `T`.
 _pixel_sizes(::Type{T}, p::Real) where {T} = (_pixel_size(T, p), _pixel_size(T, p))
 _pixel_sizes(::Type{T}, p::Tuple{Real, Real}) where {T} = (_pixel_size(T, p[1]), _pixel_size(T, p[2]))
-# A positive pixel size stays positive in `T`, or an `InexactError` is thrown (`1//10^8` in
-# Float16 is 0, a camera of zero-width pixels).
+# A pixel size is above 0 and stays so in `T`, or an `InexactError` is thrown (`1//10^8` in Float16
+# is 0, a camera of zero-width pixels).
 function _pixel_size(::Type{T}, p::Real) where {T}
+    _check_pixel_size(p)
     r = _exact_convert(T, p)
     p > 0 && !(r > 0) && throw(InexactError(:SCMOSCamera, T, p))
     return r
@@ -435,9 +457,14 @@ function _scmos_camera(::Type{T}, edges_x::Vector{T}, edges_y::Vector{T},
     _validate_camera_param(gain, nx, ny, "gain")
     _validate_camera_param(readnoise, nx, ny, "readnoise")
     _validate_camera_param(qe, nx, ny, "qe")
+    # a number is checked as given, before a narrow `T` can round it to 0 or 1; a map once in `T`,
+    # since a device array may refuse element reads
+    qe isa Real && _check_qe(qe)
+    qe = _camera_param(T, qe, 1)
+    qe isa Matrix && _check_qe(qe)
     return SCMOSCamera{T}(edges_x, edges_y,
                           _camera_param(T, offset, 0), _camera_param(T, gain, 1),
-                          _camera_param(T, readnoise, 0), _camera_param(T, qe, 1))
+                          _camera_param(T, readnoise, 0), qe)
 end
 
 # Validation helper

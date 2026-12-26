@@ -65,12 +65,16 @@ Pixels are labeled `(x, y) = (col, row)`; arrays are indexed `[row, col]`.
 - A camera of a crop of the sensor is built from the crop's own edges, which start at the crop's
   corner in sensor µm: `IdealCamera(collect(7.68:0.12:15.36), collect(0.0:0.12:15.36))` for
   columns 65 to 128 and rows 1 to 128 of a sensor with 0.12 µm pixels. Positions are then in
-  sensor µm, and for a sensor of uniform square pixels `physical_to_pixel*` give sensor pixel
-  numbers (column 65 for the crop's first column); for rectangular or uneven pixels use the
-  crop's edges, as above. Take the pixel size from [`get_pixel_sizes`](@ref), not from the
-  difference of the first two edges, which are rounded in a crop. For numbers within the crop,
-  from `(1, 1)`, subtract the crop's first edges from the position first. A pixel range
-  (`65:128`) is refused, since a range always means a whole sensor, from 0 µm.
+  sensor µm. The crop's own edges give the pixel that holds a position `x` inside the crop,
+  whatever the pixels' shape: `searchsortedlast(crop.pixel_edges_x, x)` is the column within the
+  crop, from 1, and adding the crop's first column minus 1 (here 64) gives the sensor's column;
+  rows likewise. For a sensor of uniform square pixels `physical_to_pixel*` give sensor pixel
+  numbers too (column 65 for the crop's first column), with the pixel size the sensor was built
+  with. If only the crop is at hand, take the size from [`get_pixel_sizes`](@ref), not from the
+  difference of the first two edges, which are rounded in a crop. That size can still be slightly
+  off for `Float32` edges, and `physical_to_pixel_index` can then name the neighboring pixel for
+  a position close to a pixel's edge; the crop's edges do not. A pixel range (`65:128`) is refused,
+  since a range always means a whole sensor, from 0 µm.
 
 ## Array order
 
@@ -88,6 +92,10 @@ in Julia:
 - An ROI is a square of `roi_size` × `roi_size` pixels cut from one camera frame.
 - Its corner is the camera pixel `(x, y) = (col, row)` of its top-left pixel, numbered from 1:
   `corner` in a [`SingleROI`](@ref), `x_corners[k]` and `y_corners[k]` in an [`ROIBatch`](@ref).
+  An `ROIBatch` with a corner or a frame below 1 throws an `ArgumentError`: add 1 to
+  numbers from software that counts from 0, and move an ROI that starts left of or above the
+  camera's first pixel onto the camera. An ROI that reaches past the camera's last column or row
+  is not refused.
 - Inside the ROI, `[1, 1]` is the top-left pixel. ROI pixel `data[row, col, k]` is camera pixel
   `(x, y) = (x_corners[k] + col - 1, y_corners[k] + row - 1)`. For uniform pixels of `Δx` × `Δy`
   its center is at `(x0 + (x_corners[k] + col - 1.5)·Δx, y0 + (y_corners[k] + row - 1.5)·Δy)`
@@ -109,9 +117,10 @@ reading (ADU)                (n + ε) / gain + offset
 
 Each of `offset`, `gain`, `readnoise` and `qe` is a scalar, the same for every pixel, or a map of
 size `(ny, nx)`. Spec-sheet values give scalars; per-pixel calibration gives maps. The defaults,
-`offset = 0`, `gain = 1` and `qe = 1`, describe data already in photons. A scalar and a uniform map
-of the same value make different cameras: [`cat_smld`](@ref) and [`merge_smld`](@ref) refuse to
-combine them.
+`offset = 0`, `gain = 1` and `qe = 1`, describe data already in photons. `qe` is a fraction from 0
+to 1: a value below or above, such as 90 for 90 %, throws an `ArgumentError`. In a map, 0 or `NaN`
+marks a dead pixel. A scalar and a uniform map of the same value make different cameras:
+[`cat_smld`](@ref) and [`merge_smld`](@ref) refuse to combine them.
 
 ## Frames, datasets and tracks
 
@@ -138,4 +147,5 @@ and of an [`Emitter3DFit`](@ref)
 \end{pmatrix}.
 ```
 
-A covariance of 0 means the uncertainty ellipse (or ellipsoid) is aligned with the axes.
+The uncertainty ellipse is aligned with the axes when `σ_xy` is 0, and the ellipsoid when all three
+covariances are 0.
